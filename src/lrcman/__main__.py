@@ -10,6 +10,7 @@ import sys
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 
+from lrcman import __version__
 from lrcman.core.logging_config import configure_logging, shutdown_logging
 from lrcman.core.settings import AppSettings
 from lrcman.i18n.translator import Translator, detect_system_language
@@ -59,7 +60,8 @@ def main(argv: list[str] | None = None) -> int:
         _configure_windows_app_id()
         app = QApplication([sys.argv[0], *qt_args])
         app.setApplicationName("LrcMan")
-        app.setApplicationDisplayName("LrcMan")
+        app.setApplicationVersion(__version__)
+        app.setApplicationDisplayName(f"LrcMan v{__version__}")
         app.setWindowIcon(load_app_icon())
         app.setStyleSheet(APP_STYLESHEET)
 
@@ -74,6 +76,7 @@ def main(argv: list[str] | None = None) -> int:
             settings=settings,
             debug_logging_active=effective_debug,
             log_file=custom_log_file,
+            confirm_on_close=not known.smoke_test,
         )
         window.show()
 

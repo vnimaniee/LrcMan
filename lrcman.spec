@@ -1,5 +1,27 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller specification for building lrcman as a single-file GUI executable."""
+"""PyInstaller specification for building LrcMan as a single-file GUI executable."""
+
+import os
+from pathlib import Path
+import re
+
+
+def _resolve_app_version() -> str:
+    env_ver = os.environ.get("LRCMAN_VERSION", "").strip()
+    if env_ver:
+        return env_ver.lstrip("vV")
+    init_file = Path("src/lrcman/__init__.py")
+    match = re.search(
+        r'__version__\s*=\s*["\']([^"\']+)["\']',
+        init_file.read_text(encoding="utf-8"),
+    )
+    if not match:
+        raise RuntimeError("Could not locate __version__ in src/lrcman/__init__.py")
+    return match.group(1)
+
+
+APP_VERSION = _resolve_app_version()
+EXE_NAME = f"LrcMan-v{APP_VERSION}"
 
 a = Analysis(
     ["src/lrcman/__main__.py"],
@@ -53,7 +75,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="LrcMan",
+    name=EXE_NAME,
     icon="src/lrcman/resources/icons/lrcman.ico",
     debug=False,
     bootloader_ignore_signals=False,

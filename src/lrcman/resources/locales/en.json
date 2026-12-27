@@ -1,5 +1,5 @@
 {
-  "app.title": "LrcMan",
+  "app.title": "LrcMan v{version}",
   "menu.file": "File",
   "menu.language": "Language",
   "menu.providers": "Providers",
@@ -177,6 +177,8 @@
   "dialog.overwrite.message": "Existing lyrics were detected and will be overwritten:\n\n{items}\n\nDo you want to overwrite them?",
   "dialog.overwrite.item.embedded": "- Embedded lyrics in audio file: {filename}",
   "dialog.overwrite.item.sidecar": "- Sidecar file: {filename}",
+  "dialog.exit.title": "Exit LrcMan",
+  "dialog.exit.message": "Are you sure you want to exit LrcMan?",
   "dialog.warn.no_query": "Enter a search query first.",
   "dialog.warn.no_providers": "Enable at least one lyrics provider from the Providers menu.",
   "placeholder.no_preview": "Double-click a track to search and load lyrics.",

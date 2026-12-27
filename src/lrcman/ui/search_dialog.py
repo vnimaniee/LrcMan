@@ -458,6 +458,12 @@ class LyricsSearchDialog(QDialog):
         root.addWidget(splitter, stretch=1)
         root.addLayout(bottom_row)
 
+        # Prevent QDialog autoDefault from firing Reset (or double-firing Search)
+        # when pressing Return inside query QLineEdit fields.
+        for btn in self.findChildren(QPushButton):
+            btn.setAutoDefault(False)
+            btn.setDefault(False)
+
     def _init_inputs(
         self,
         *,

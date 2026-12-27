@@ -234,6 +234,11 @@ class LyricsEditorDialog(QDialog):
         bottom_row.addWidget(self.save_button)
         root.addLayout(bottom_row)
 
+        # Prevent QDialog autoDefault from firing Undo or other buttons on Return.
+        for btn in self.findChildren(QPushButton):
+            btn.setAutoDefault(False)
+            btn.setDefault(False)
+
     def _build_visual_tab(self, parent: QWidget) -> None:
         layout = QVBoxLayout(parent)
         layout.setContentsMargins(6, 6, 6, 6)
@@ -431,6 +436,42 @@ class LyricsEditorDialog(QDialog):
         self._redo_shortcut = QShortcut(QKeySequence.StandardKey.Redo, self)
         self._redo_shortcut.activated.connect(self.redo)
 
+        self._play_pause_shortcut = QShortcut(QKeySequence("Ctrl+Space"), self)
+        self._play_pause_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._play_pause_shortcut.activated.connect(self.toggle_play)
+
+        self._add_line_shortcut = QShortcut(QKeySequence("Ctrl+R"), self)
+        self._add_line_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._add_line_shortcut.activated.connect(self._shortcut_add_line)
+
+        self._delete_line_shortcut = QShortcut(QKeySequence("Ctrl+D"), self)
+        self._delete_line_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._delete_line_shortcut.activated.connect(self._shortcut_delete_line)
+
+        self._jump_line_shortcut = QShortcut(QKeySequence("F3"), self)
+        self._jump_line_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._jump_line_shortcut.activated.connect(self._shortcut_jump_line)
+
+        self._stamp_time_shortcut = QShortcut(QKeySequence("F4"), self)
+        self._stamp_time_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        self._stamp_time_shortcut.activated.connect(self._shortcut_stamp_time)
+
+    def _shortcut_add_line(self) -> None:
+        if self.editor_tabs.currentIndex() == 0:
+            self.add_line()
+
+    def _shortcut_delete_line(self) -> None:
+        if self.editor_tabs.currentIndex() == 0:
+            self.delete_selected_lines()
+
+    def _shortcut_jump_line(self) -> None:
+        if self.editor_tabs.currentIndex() == 0:
+            self.seek_to_selected_line()
+
+    def _shortcut_stamp_time(self) -> None:
+        if self.editor_tabs.currentIndex() == 0:
+            self.stamp_current_time_to_selected_line()
+
     # ------------------------------------------------------------------
     # Localization
     # ------------------------------------------------------------------
@@ -458,10 +499,18 @@ class LyricsEditorDialog(QDialog):
         self.sort_button.setText(self._t("editor.sort_by_time"))
 
         self._lines_group.setTitle(self._t("editor.section.lines"))
-        self.add_line_button.setText(self._t("editor.add_line"))
-        self.delete_line_button.setText(self._t("editor.delete_line"))
-        self.stamp_time_button.setText(self._t("editor.stamp_time"))
-        self.jump_line_button.setText(self._t("editor.jump_to_line"))
+        add_line_label = f"{self._t('editor.add_line')} (Ctrl+R)"
+        delete_line_label = f"{self._t('editor.delete_line')} (Ctrl+D)"
+        stamp_time_label = f"{self._t('editor.stamp_time')} (F4)"
+        jump_line_label = f"{self._t('editor.jump_to_line')} (F3)"
+        self.add_line_button.setText(add_line_label)
+        self.add_line_button.setToolTip(add_line_label)
+        self.delete_line_button.setText(delete_line_label)
+        self.delete_line_button.setToolTip(delete_line_label)
+        self.stamp_time_button.setText(stamp_time_label)
+        self.stamp_time_button.setToolTip(stamp_time_label)
+        self.jump_line_button.setText(jump_line_label)
+        self.jump_line_button.setToolTip(jump_line_label)
         self.clear_translations_button.setText(
             self._t("editor.clear_translations")
         )
@@ -1181,10 +1230,10 @@ class LyricsEditorDialog(QDialog):
     def _update_transport_ui(self) -> None:
         if self._is_playing:
             self.play_button.setIcon(_make_player_icon("pause"))
-            self.play_button.setToolTip(self._t("player.pause"))
+            self.play_button.setToolTip(f"{self._t('player.pause')} (Ctrl+Space)")
         else:
             self.play_button.setIcon(_make_player_icon("play"))
-            self.play_button.setToolTip(self._t("player.play"))
+            self.play_button.setToolTip(f"{self._t('player.play')} (Ctrl+Space)")
 
         if not self._slider_dragging:
             if self._position_ms > self.seek_slider.maximum():

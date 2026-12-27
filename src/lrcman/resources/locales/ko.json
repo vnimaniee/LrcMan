@@ -1,5 +1,5 @@
 {
-  "app.title": "LrcMan",
+  "app.title": "LrcMan v{version}",
   "menu.file": "파일",
   "menu.language": "언어",
   "menu.providers": "가사 소스",
@@ -177,6 +177,8 @@
   "dialog.overwrite.message": "다음 위치에 가사가 이미 존재하며 덮어쓰게 됩니다:\n\n{items}\n\n덮어쓰시겠습니까?",
   "dialog.overwrite.item.embedded": "- 오디오 파일 내 임베디드 가사: {filename}",
   "dialog.overwrite.item.sidecar": "- 사이드카 파일: {filename}",
+  "dialog.exit.title": "LrcMan 종료",
+  "dialog.exit.message": "프로그램을 정말 종료하시겠습니까?",
   "dialog.warn.no_query": "검색 쿼리를 먼저 입력하세요.",
   "dialog.warn.no_providers": "가사 소스 메뉴에서 하나 이상의 프로바이더를 활성화하세요.",
   "placeholder.no_preview": "트랙을 더블클릭하여 가사를 탐색하고 불러오세요.",

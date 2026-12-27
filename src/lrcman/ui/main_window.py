@@ -46,6 +46,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from lrcman import __version__
 from lrcman.core.logging_config import (
     configure_logging,
     get_active_log_file,
@@ -131,6 +132,7 @@ class MainWindow(QMainWindow):
         settings_path: Path | None = None,
         debug_logging_active: bool | None = None,
         log_file: Path | None = None,
+        confirm_on_close: bool = True,
     ) -> None:
         super().__init__()
         self._translator = translator
@@ -143,6 +145,7 @@ class MainWindow(QMainWindow):
         self._settings = settings if settings is not None else AppSettings()
         self._settings_path = settings_path
         self._log_file = log_file
+        self._confirm_on_close = confirm_on_close
         self._debug_logging_active = (
             debug_logging_active
             if debug_logging_active is not None
@@ -454,7 +457,7 @@ class MainWindow(QMainWindow):
 
     def retranslate_ui(self) -> None:
         """Apply active translator strings across every visible widget and menu."""
-        self.setWindowTitle(self._t("app.title"))
+        self.setWindowTitle(self._t("app.title", version=__version__))
 
         self._file_menu.setTitle(self._t("menu.file"))
         self._providers_menu.setTitle(self._t("menu.providers"))
@@ -1751,6 +1754,18 @@ class MainWindow(QMainWindow):
         combo.blockSignals(False)
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if self._confirm_on_close and self.isVisible():
+            reply = QMessageBox.question(
+                self,
+                self._t("dialog.exit.title"),
+                self._t("dialog.exit.message"),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+
         self.lyrics_player.release_media()
         if self._search_dialog is not None:
             self._search_dialog.close()

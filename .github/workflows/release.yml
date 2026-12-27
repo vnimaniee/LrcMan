@@ -43,29 +43,38 @@ jobs:
 
       - name: Build standalone executable
         run: |
+          $version = (& .venv\Scripts\python.exe -c "import lrcman; print(lrcman.__version__)").Trim()
+          $exeName = "LrcMan-v$version.exe"
+          "APP_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "EXE_NAME=$exeName" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           powershell -ExecutionPolicy Bypass -File scripts\build.ps1
+          if (-not (Test-Path "dist\$exeName")) {
+            throw "Expected built executable dist\$exeName was not found."
+          }
 
       - name: Smoke test built executable
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
-          $proc = Start-Process -FilePath .\dist\LrcMan.exe -ArgumentList '--smoke-test' -Wait -PassThru
+          $proc = Start-Process -FilePath ".\dist\$env:EXE_NAME" -ArgumentList '--smoke-test' -Wait -PassThru
           if ($proc.ExitCode -ne 0) {
-            throw "LrcMan.exe smoke test failed with exit code $($proc.ExitCode)"
+            throw "$env:EXE_NAME smoke test failed with exit code $($proc.ExitCode)"
           }
 
       - name: Generate SHA-256 checksum
         run: |
-          $hash = (Get-FileHash -Path .\dist\LrcMan.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  LrcMan.exe" | Set-Content -Path .\dist\LrcMan.exe.sha256 -Encoding ascii
+          $exePath = ".\dist\$env:EXE_NAME"
+          $shaPath = "$exePath.sha256"
+          $hash = (Get-FileHash -Path $exePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $env:EXE_NAME" | Set-Content -Path $shaPath -Encoding ascii
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: LrcMan-windows-x64
           path: |
-            dist/LrcMan.exe
-            dist/LrcMan.exe.sha256
+            dist/${{ env.EXE_NAME }}
+            dist/${{ env.EXE_NAME }}.sha256
           if-no-files-found: error
 
       - name: Publish GitHub Release
@@ -75,7 +84,9 @@ jobs:
           TAG_NAME: ${{ github.ref_name }}
         run: |
           $PSNativeCommandUseErrorActionPreference = $false
-          $assets = @("dist\LrcMan.exe", "dist\LrcMan.exe.sha256")
+          $exePath = "dist\$env:EXE_NAME"
+          $shaPath = "$exePath.sha256"
+          $assets = @($exePath, $shaPath)
           $releaseExists = $false
           gh release view $env:TAG_NAME *> $null
           if ($LASTEXITCODE -eq 0) {
@@ -87,7 +98,7 @@ jobs:
           } else {
             $ghArgs = @(
               "release", "create", $env:TAG_NAME,
-              "dist\LrcMan.exe", "dist\LrcMan.exe.sha256",
+              $exePath, $shaPath,
               "--title", "LrcMan $env:TAG_NAME",
               "--generate-notes"
             )

@@ -206,3 +206,54 @@ def test_main_window_edit_lyrics_button_opens_editor_and_updates_preview(
     assert "Updated lyric line" in window.ttml_text.toPlainText()
     assert window.tracks_table.item(0, 4).text() == "LD"
     assert window.apply_button.isEnabled() is True
+
+
+def test_editor_left_hand_shortcuts_and_tab_scoping(qtbot) -> None:
+    dialog = LyricsEditorDialog(
+        Translator(language="en"),
+        _sample_doc(),
+        title="Test Song",
+        artist="Test Artist",
+    )
+    qtbot.addWidget(dialog)
+
+    # Labels display assigned shortcuts clearly.
+    assert "(Ctrl+R)" in dialog.add_line_button.text()
+    assert "(Ctrl+D)" in dialog.delete_line_button.text()
+    assert "(F3)" in dialog.jump_line_button.text()
+    assert "(F4)" in dialog.stamp_time_button.text()
+    assert "(Ctrl+Space)" in dialog.play_button.toolTip()
+
+    # F3 seeks playback cursor to selected line's start_ms.
+    dialog.lines_table.selectRow(1)
+    dialog._jump_line_shortcut.activated.emit()
+    assert dialog.position_ms == 4000
+
+    # F4 stamps current playback time onto the selected line.
+    dialog.seek_ms(4500)
+    dialog.lines_table.selectRow(1)
+    dialog._stamp_time_shortcut.activated.emit()
+    assert dialog.document.lines[1].start_ms == 4500
+
+    # Ctrl+R inserts a new line; Ctrl+D deletes it.
+    assert len(dialog.document.lines) == 2
+    dialog._add_line_shortcut.activated.emit()
+    assert len(dialog.document.lines) == 3
+    dialog._delete_line_shortcut.activated.emit()
+    assert len(dialog.document.lines) == 2
+
+    # Ctrl+Space toggles playback on and off.
+    assert dialog._is_playing is False
+    dialog._play_pause_shortcut.activated.emit()
+    assert dialog._is_playing is True
+    dialog._play_pause_shortcut.activated.emit()
+    assert dialog._is_playing is False
+
+    # Line shortcuts are ignored while on the Source Text tab, while Ctrl+Space still works.
+    dialog.editor_tabs.setCurrentIndex(1)
+    dialog._add_line_shortcut.activated.emit()
+    dialog._delete_line_shortcut.activated.emit()
+    assert len(dialog.document.lines) == 2
+    dialog._play_pause_shortcut.activated.emit()
+    assert dialog._is_playing is True
+    dialog.stop_playback()

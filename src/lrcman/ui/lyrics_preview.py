@@ -550,12 +550,16 @@ class LyricsPlayerWidget(QWidget):
         controls_layout.setSpacing(8)
 
         self.play_pause_button = QPushButton(self)
+        self.play_pause_button.setAutoDefault(False)
+        self.play_pause_button.setDefault(False)
         self.play_pause_button.setFixedSize(32, 28)
         self.play_pause_button.setIconSize(QSize(15, 15))
         self.play_pause_button.setStyleSheet("padding: 0px;")
         self.play_pause_button.clicked.connect(self.toggle_play_pause)
 
         self.stop_button = QPushButton(self)
+        self.stop_button.setAutoDefault(False)
+        self.stop_button.setDefault(False)
         self.stop_button.setFixedSize(32, 28)
         self.stop_button.setIconSize(QSize(14, 14))
         self.stop_button.setIcon(self._icon_stop)
@@ -574,6 +578,8 @@ class LyricsPlayerWidget(QWidget):
         self.position_slider.sliderReleased.connect(self._on_slider_released)
 
         self.mute_button = QPushButton(self)
+        self.mute_button.setAutoDefault(False)
+        self.mute_button.setDefault(False)
         self.mute_button.setFixedSize(30, 28)
         self.mute_button.setIconSize(QSize(15, 15))
         self.mute_button.setIcon(self._icon_volume)

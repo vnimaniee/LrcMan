@@ -6,6 +6,7 @@ from pathlib import Path
 
 from PySide6.QtWidgets import QPlainTextEdit
 
+from lrcman import __version__
 from lrcman.core.models import (
     LyricsCandidate,
     LyricsDocument,
@@ -98,7 +99,7 @@ def test_main_window_initializes_word_wrap_and_live_language_sync(
     )
     qtbot.addWidget(window)
 
-    assert window.windowTitle() == "LrcMan"
+    assert window.windowTitle() == f"LrcMan v{__version__}"
     assert not window.windowIcon().isNull()
     assert window.word_wrap_checkbox.text() == "Word wrap"
     assert window.word_wrap_checkbox.isChecked() is False
@@ -130,7 +131,7 @@ def test_main_window_initializes_word_wrap_and_live_language_sync(
     assert AppSettings.load(settings_path).preview_word_wrap is True
 
     window.set_language_preference("ko")
-    assert window.windowTitle() == "LrcMan"
+    assert window.windowTitle() == f"LrcMan v{__version__}"
     assert window.word_wrap_checkbox.text() == "자동 줄바꿈"
     assert window.lyrics_player.play_pause_button.toolTip() == "재생"
     assert window.lyrics_player.stop_button.toolTip() == "정지"
@@ -496,6 +497,85 @@ def test_apply_overwrite_warning_for_embedded_and_sidecar_and_cancel(
     )
     assert window.apply_current_lyrics() is True
     assert unexpected_calls == []
+
+
+def test_search_dialog_return_key_preserves_edited_query_without_resetting(
+    qtbot, tmp_path: Path
+) -> None:
+    from PySide6.QtCore import Qt
+
+    flac_path = tmp_path / "idol.flac"
+    _create_flac(flac_path)
+
+    provider = _RecordingProvider()
+    service = LyricsSearchService(ProviderRegistry([provider]))
+    window = MainWindow(
+        Translator(language="en"),
+        search_service=service,
+        settings=AppSettings(language="en", enabled_providers=["lrclib"]),
+        settings_path=tmp_path / "settings.json",
+    )
+    qtbot.addWidget(window)
+    assert window.add_paths([flac_path]) == 1
+
+    dialog = window.open_search_dialog_for_selected()
+    qtbot.addWidget(dialog)
+
+    # Structured mode: edit title and press Return inside the QLineEdit.
+    dialog.title_input.setText("Manual Edited Title")
+    dialog.title_input.setFocus()
+    qtbot.keyClick(dialog.title_input, Qt.Key.Key_Return)
+    qtbot.waitUntil(lambda: len(provider.queries) >= 1, timeout=3000)
+    qtbot.wait(50)
+    assert dialog.title_input.text() == "Manual Edited Title"
+    assert len(provider.queries) == 1
+    assert provider.queries[0].title == "Manual Edited Title"
+
+    # Free-text mode: edit query_input and press Return inside the QLineEdit.
+    dialog.free_query_checkbox.setChecked(True)
+    dialog.query_input.setText("Custom Free Query")
+    dialog.query_input.setFocus()
+    qtbot.keyClick(dialog.query_input, Qt.Key.Key_Return)
+    qtbot.waitUntil(lambda: len(provider.queries) >= 2, timeout=3000)
+    qtbot.wait(50)
+    assert dialog.query_input.text() == "Custom Free Query"
+    assert len(provider.queries) == 2
+    assert provider.queries[1].query_text == "Custom Free Query"
+
+
+def test_exit_confirmation_dialog_cancel_and_accept(
+    qtbot, tmp_path: Path, monkeypatch
+) -> None:
+    from PySide6.QtWidgets import QMessageBox
+
+    service = LyricsSearchService(ProviderRegistry([_RecordingProvider()]))
+    window = MainWindow(
+        Translator(language="en"),
+        search_service=service,
+        settings=AppSettings(language="en", enabled_providers=["lrclib"]),
+        settings_path=tmp_path / "settings.json",
+    )
+    qtbot.addWidget(window)
+    window.show()
+
+    prompts: list[tuple[str, str]] = []
+
+    def _reply_no(_parent, title, text, *_args):
+        prompts.append((title, text))
+        return QMessageBox.StandardButton.No
+
+    monkeypatch.setattr(QMessageBox, "question", _reply_no)
+    assert window.close() is False
+    assert window.isVisible() is True
+    assert prompts == [("Exit LrcMan", "Are you sure you want to exit LrcMan?")]
+
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        lambda *_args: QMessageBox.StandardButton.Yes,
+    )
+    assert window.close() is True
+    assert window.isVisible() is False
 
 
 def test_duration_input_format_and_parse() -> None:
