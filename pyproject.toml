@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lrcman"
+version = "0.1.0"
+description = "Desktop GUI tool to discover, preview, and apply synced lyrics."
+requires-python = ">=3.11"
+
+[project.gui-scripts]
+lrcman = "lrcman.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+lrcman = ["resources/locales/*.json"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+qt_api = "pyside6"
