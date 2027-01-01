@@ -373,17 +373,26 @@ class MainWindow(QMainWindow):
         apply_window_titlebar_theme(self, self._active_theme)
 
     def open_editor_dialog(self) -> LyricsEditorDialog | None:
-        """Open the separate Lyrics Editor window for the current or existing lyrics."""
+        """Open the separate Lyrics Editor window for the current or existing lyrics.
+
+        An open editor is replaced, unless the user keeps it for its unsaved edits.
+        """
         track = self._selected_track()
+        if track is None and self._current_document is None:
+            return None
+
+        previous = self._editor_dialog
+        if previous is not None:
+            if not previous.close():  # Also resets self._editor_dialog.
+                return previous
+            # Saving the previous edits selects their track, so switch back.
+            if track is not None and self._selected_track() != track:
+                self.tracks_table.selectRow(self._track_index_by_path[track.path])
+
         doc = self._current_document
         if doc is None:
-            if track is None:
-                return None
             existing_raw = read_existing_lyrics_text(track)
             doc = document_from_existing_text(existing_raw, track)
-
-        if self._editor_dialog is not None:
-            self._editor_dialog.close()  # Also resets self._editor_dialog.
 
         # Pause/release main preview audio before opening editor transport.
         self.lyrics_player.release_media()
@@ -1282,18 +1291,36 @@ class MainWindow(QMainWindow):
         return self.remove_tracks_at(selected_rows)
 
     def remove_tracks_at(self, rows: Iterable[int]) -> int:
-        """Remove tracks at the given row indices and update dependent state."""
+        """Remove tracks at the given row indices and update dependent state.
+
+        Returns 0 if the user declines to lose unsaved edits of a removed track.
+        """
         unique_rows = sorted(
             {r for r in rows if 0 <= r < len(self._tracks)}, reverse=True
         )
         if not unique_rows:
             return 0
 
-        removed_paths: set[Path] = set()
+        removed_paths = {self._tracks[row].path for row in unique_rows}
+        editor = self._editor_dialog
+        if editor is not None and (
+            editor.track is None or editor.track.path not in removed_paths
+        ):
+            editor = None  # It edits other lyrics and stays open.
+        if editor is not None and editor.has_unsaved_edits:
+            reply = QMessageBox.warning(
+                self,
+                self._t("dialog.unsaved.title"),
+                self._t("dialog.unsaved.remove_message"),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return 0
+
         self.tracks_table.blockSignals(True)
         for row in unique_rows:
             track = self._tracks.pop(row)
-            removed_paths.add(track.path)
             self._track_structured_queries.pop(track.path, None)
             self._track_free_queries.pop(track.path, None)
             self._track_responses.pop(track.path, None)
@@ -1317,12 +1344,8 @@ class MainWindow(QMainWindow):
         ):
             self._search_dialog.close()
 
-        if (
-            self._editor_dialog is not None
-            and self._editor_dialog.track is not None
-            and self._editor_dialog.track.path in removed_paths
-        ):
-            self._editor_dialog.close()
+        if editor is not None:
+            editor.discard_and_close()
 
         self._on_track_selected()
         self._set_status(
@@ -2144,10 +2167,18 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self._confirm_on_close and self.isVisible():
+            loses_edits = (
+                self._editor_dialog is not None
+                and self._editor_dialog.has_unsaved_edits
+            )
             reply = QMessageBox.question(
                 self,
                 self._t("dialog.exit.title"),
-                self._t("dialog.exit.message"),
+                self._t(
+                    "dialog.unsaved.exit_message"
+                    if loses_edits
+                    else "dialog.exit.message"
+                ),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
@@ -2159,7 +2190,7 @@ class MainWindow(QMainWindow):
         if self._search_dialog is not None:
             self._search_dialog.close()
         if self._editor_dialog is not None:
-            self._editor_dialog.close()
+            self._editor_dialog.discard_and_close()
         if self._log_dialog is not None:
             self._log_dialog.close()
         self._thread_pool.waitForDone(3000)

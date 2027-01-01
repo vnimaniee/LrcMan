@@ -3,8 +3,20 @@
 from __future__ import annotations
 
 import pytest
+from PySide6.QtWidgets import QMessageBox
 
 from lrcman.ui import styles
+from lrcman.ui.editor_dialog import LyricsEditorDialog
+
+
+@pytest.fixture(autouse=True)
+def _discard_unsaved_edits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the editor's prompt from blocking when qtbot closes an edited editor."""
+    monkeypatch.setattr(
+        LyricsEditorDialog,
+        "_ask_about_unsaved_edits",
+        lambda _self: QMessageBox.StandardButton.Discard,
+    )
 
 
 @pytest.fixture(autouse=True)

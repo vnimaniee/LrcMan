@@ -18,7 +18,6 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import (
-    QCloseEvent,
     QColor,
     QKeySequence,
     QPainter,
@@ -36,6 +35,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSlider,
@@ -195,6 +195,7 @@ class LyricsEditorDialog(QDialog):
         self._meta_artist = artist or (track.artist if track is not None else "")
         self._meta_album = album or (track.album if track is not None else "")
 
+        self._original_document: LyricsDocument = document
         self._document: LyricsDocument = document
         self._undo_stack: list[LyricsDocument] = []
         self._redo_stack: list[LyricsDocument] = []
@@ -251,6 +252,11 @@ class LyricsEditorDialog(QDialog):
     def document(self) -> LyricsDocument:
         """Return the current in-memory edited LyricsDocument."""
         return self._document
+
+    @property
+    def has_unsaved_edits(self) -> bool:
+        """Return True when closing the window without saving would lose edits."""
+        return self._source_dirty or self._document != self._original_document
 
     @property
     def position_ms(self) -> int:
@@ -1254,6 +1260,54 @@ class LyricsEditorDialog(QDialog):
         self.lyrics_saved.emit(track_path, self._document)
         self.accept()
 
+    def discard_and_close(self) -> None:
+        """Close the window without asking about unsaved edits."""
+        self.done(QDialog.DialogCode.Rejected)
+
+    def reject(self) -> None:
+        """Close the window, or keep it open if the user wants to keep unsaved edits."""
+        self._commit_typed_text()
+        if self.has_unsaved_edits:
+            answer = self._ask_about_unsaved_edits()
+            if answer == QMessageBox.StandardButton.Save:
+                self.save_and_close()
+                return
+            if answer != QMessageBox.StandardButton.Discard:
+                return
+        super().reject()
+
+    def done(self, result: int) -> None:
+        """Release the audio file whenever the window really closes."""
+        self.release_media()
+        super().done(result)
+
+    def _commit_typed_text(self) -> None:
+        """Take over text still being typed in a table cell or composed by an IME."""
+        focused = self.focusWidget()
+        if focused is None:
+            return
+        focused.clearFocus()
+        # Committing closes the input of a table cell, so go back to its table.
+        (focused if focused.isVisible() else focused.parentWidget()).setFocus()
+
+    def _ask_about_unsaved_edits(self) -> QMessageBox.StandardButton:
+        """Ask whether to save or discard the unsaved edits, or to keep editing."""
+        standard = QMessageBox.StandardButton
+        box = QMessageBox(
+            QMessageBox.Icon.Question,
+            self._t("dialog.unsaved.title"),
+            self._t("dialog.unsaved.message"),
+            standard.Save | standard.Discard | standard.Cancel,
+            self,
+        )
+        box.button(standard.Save).setText(self._t("editor.save_to_preview"))
+        box.button(standard.Discard).setText(self._t("dialog.unsaved.discard"))
+        box.button(standard.Cancel).setText(self._t("button.cancel"))
+        box.setDefaultButton(standard.Save)
+        answer = standard(box.exec())
+        box.deleteLater()
+        return answer
+
     # ------------------------------------------------------------------
     # Lightweight Audio Playback Controls (Lazy QMediaPlayer)
     # ------------------------------------------------------------------
@@ -1595,11 +1649,3 @@ class LyricsEditorDialog(QDialog):
             elif line.start_ms is not None:
                 max_ms = max(max_ms, line.start_ms + 3000)
         return max(max_ms, 60_000)
-
-    def reject(self) -> None:
-        self.release_media()
-        super().reject()
-
-    def closeEvent(self, event: QCloseEvent) -> None:
-        self.release_media()
-        super().closeEvent(event)

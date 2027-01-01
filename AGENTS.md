@@ -119,6 +119,7 @@
   - 오디오 태그 저장 전, 창 전환(탐색 창/편집 창 열기) 전, 앱 종료 시 반드시 `release_media()`를 호출해 OS 파일 핸들을 해제한다.
   - `QDialog` 하위 창(`LyricsSearchDialog`, `LyricsEditorDialog`)과 내부 `LyricsPlayerWidget`의 `QPushButton`은 `setAutoDefault(False)` / `setDefault(False)`를 유지하여, `QLineEdit`에서 Enter 입력 시 의도치 않은 첫 번째 버튼(`초기화`, `실행 취소` 등)이 클릭되지 않도록 한다.
   - `MainWindow.closeEvent()`는 `confirm_on_close=True`이고 `self.isVisible()`일 때 종료 확인 대화상자를 표시한다 (`--smoke-test`에서는 `confirm_on_close=False` 전달; `pytest-qt` 테스트에서 `window.show()`를 호출할 경우 `QMessageBox.question`을 모킹하거나 `confirm_on_close=False`를 지정해야 종료 시 멈추지 않는다).
+  - `LyricsEditorDialog`는 반영하지 않은 편집 내용이 있으면 닫기 전에 반영/버리기/취소를 묻는다 (`reject()`). 취소하면 창이 그대로 열려 있고 `close()`가 `False`를 반환한다. 앱 종료나 트랙 삭제처럼 `MainWindow`가 이미 확인을 받은 경우에는 다시 묻지 않도록 `discard_and_close()`로 닫는다. 테스트에서는 `tests/conftest.py`가 이 질문에 항상 "버리기"로 답한다.
   - `MainWindow`는 탐색 창·편집 창·디버그 로그 창이 닫히면 `finished` 핸들러에서 삭제하여 메모리에 쌓이지 않게 한다. 탐색 도중에 닫은 탐색 창은 결과를 트랙에 기록한 뒤 삭제한다 (`delete_when_idle()`).
   - Windows 한국어 IME 환경에서는 버튼 클릭 전 `clearFocus()`로 조합 중인 텍스트를 확정한 뒤 입력값을 읽는다.
   - 악센트 색상(`accent_color`: `auto` / 프리셋 ID / `#rrggbb`)은 `styles.py`의 `get_theme_palette()`가 가독성 대비를 보정해 파생한다. `auto`는 OS 악센트 색상을 사용하고 없으면 파란색으로 fallback한다. 강조 색이 필요한 UI는 색을 하드코딩하지 않고 팔레트 토큰을 사용한다.
