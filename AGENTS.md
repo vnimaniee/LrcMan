@@ -7,7 +7,7 @@
 ## 1. 프로젝트 개요
 
 - **앱 표시 이름 / 실행 파일명**: `LrcMan` (창 제목 `LrcMan v{version}`, 빌드 산출물 `dist/LrcMan-v<version>.exe`)
-- **패키지명 / 버전 기준점**: `lrcman` (`src/lrcman`, `.venv`에 editable 설치). 버전은 `src/lrcman/__init__.py`의 `__version__`을 단일 기준점으로 사용하며 `pyproject.toml`(`dynamic = ["version"]`), 창 제목, `lrcman.spec` 실행 파일명이 모두 자동 연동된다.
+- **패키지명 / 버전 기준점**: `lrcman` (`src/lrcman`, `.venv`에 editable 설치). 버전은 `src/lrcman/__init__.py`의 `__version__`을 단일 기준점으로 사용하며 `pyproject.toml`(`dynamic = ["version"]`), 창 제목, `lrcman.spec` 실행 파일명 등이 모두 자동 연동된다 (변경 방법은 4장의 **버전 변경 절차** 참고).
 - **목적**: 음악 파일의 가사를 **탐색(Search/Discover)**, **확인(Preview/Verify)**, **편집(Edit)**, **적용(Apply)**하는 데스크톱 GUI 툴.
 - **주요 워크플로우**:
   1. 오디오 파일 또는 디렉토리 불러오기, 메타데이터/기존 가사 상태 확인(컴팩트 아이콘 배지 + 툴팁), 개별/다중 항목 삭제
@@ -63,7 +63,7 @@
 - **GitHub Actions 자동 릴리즈 (`.github/workflows/release.yml`)**:
   - 태그 푸시(`push.tags: ["*"]`) 또는 `workflow_dispatch`로 실행된다.
   - `windows-latest` (Python 3.13)에서 `.venv` 구성 → `pytest -v` → `scripts\build.ps1` → `dist\LrcMan-v<version>.exe --smoke-test` → SHA-256 체크섬(`.sha256`) 생성 → Actions Artifact 및 GitHub Release 자동 업로드를 수행한다.
-  - 새 버전 배포 절차: `src/lrcman/__init__.py`의 `__version__` 갱신 → `pytest` 검증 → 커밋 후 `main` 푸시 → `v<version>` 태그 생성·푸시.
+  - 새 버전 배포 절차는 아래 **버전 변경 절차**를 따른다.
 - **번들 리소스 경로 처리**:
   - 번역 파일(`locales/`), 아이콘(`icons/lrcman.ico`, `lrcman.png`) 등 정적 리소스는 `lrcman.spec`의 `datas`로 포함한다.
   - 코드에서 리소스 파일에 접근할 때는 개발 환경과 PyInstaller 번들 환경(`sys._MEIPASS`) 모두에서 동작하는 `src/lrcman/core/paths.py`의 `get_resource_path()`를 사용한다.
@@ -72,6 +72,39 @@
   - 빌드는 `.venv` 환경에서 실행하며, 산출물(`dist/`, `build/`)은 `.gitignore`에 포함하여 버전 관리에서 제외한다.
   - `PySide6` 번들링 시 사용하지 않는 대형 모듈(`PySide6.QtWebEngine*`, `PySide6.QtPdf*`, `PySide6.Qt3D*`, `PySide6.QtQuick*`, `PySide6.QtQml` 등)은 `lrcman.spec`의 `excludes`로 제외한다. (`PySide6.QtMultimedia`는 오디오 재생에 필요하므로 유지한다.)
   - 새 패키지나 리소스를 추가한 뒤에는 단일 실행 파일 빌드 및 `--smoke-test` 실행으로 누락된 모듈이나 리소스 경로 오류가 없는지 검증한다.
+
+### 버전 변경 절차
+
+버전 형식은 `MAJOR.MINOR.PATCH`이며, `__version__`에는 `v`를 붙이지 않고 Git 태그에만 붙인다 (`0.2.0` / `v0.2.0`).
+
+**직접 수정하는 곳은 한 군데뿐이다**: `src/lrcman/__init__.py`의 `__version__`
+
+**자동 연동되는 곳 (직접 수정하지 않는다)**:
+
+| 대상 | 연동 위치 |
+| :--- | :--- |
+| 패키지 메타데이터 | `pyproject.toml` (`version = {attr = "lrcman.__version__"}`) |
+| 앱 버전 / 표시 이름 | `src/lrcman/__main__.py` |
+| 메인 창 제목 | `src/lrcman/ui/main_window.py` (`app.title`) |
+| LRCLIB User-Agent | `src/lrcman/services/providers/lrclib.py` |
+| 실행 파일명 | `lrcman.spec` (`LRCMAN_VERSION` 환경변수가 있으면 그 값이 우선하므로 평소에는 설정하지 않는다) |
+| CI 산출물명 | `.github/workflows/release.yml` |
+| 창 제목 테스트 | `tests/ui/test_main_window.py` |
+
+새 코드에서 앱 버전이 필요하면 숫자를 적지 말고 `from lrcman import __version__`을 사용하며, 연동 위치가 늘어나면 위 표도 갱신한다.
+
+**순서**:
+
+1. `__version__`을 새 버전으로 수정한다.
+2. 이전 버전 번호가 남아 있지 않은지 확인한다: `git grep -nF "<이전 버전>"`. 앱 버전을 하드코딩한 곳이 나오면 숫자만 바꾸지 말고 `__version__`을 참조하도록 고친다 (의존성 버전이 우연히 일치한 경우는 제외).
+3. 로컬 `.venv`의 패키지 메타데이터를 갱신한다 (editable 설치는 자동 갱신되지 않음): `.venv\Scripts\python.exe -m pip install --no-build-isolation --no-deps -e .`
+4. 전체 테스트를 실행한다.
+5. 리소스·의존성·동적 임포트가 바뀌었다면 `scripts\build.ps1`로 빌드하고 `dist\LrcMan-v<version>.exe --smoke-test`를 확인한다.
+6. 커밋한다. 제목은 `Release v<version>: <요약>`, 본문은 이전 버전 이후의 changelog를 영문 `Added` / `Changed` / `Fixed`로 정리한다.
+7. `main`에 푸시한다.
+8. 배포할 때만 주석 태그를 만들어 푸시한다: `git tag -a v<version> -m "Release v<version>"` → `git push origin v<version>`. 태그를 푸시하면 GitHub Release가 공개되므로 사용자가 배포를 요청한 경우에만 수행한다.
+   - CI는 태그와 `__version__`의 일치 여부를 검사하지 않으므로, 태그를 만들기 전에 두 값이 같고 태그 대상이 릴리즈 커밋인지 확인한다.
+9. Actions 실행이 성공했는지, GitHub Release에 `LrcMan-v<version>.exe`와 `.sha256`이 올라갔는지 확인한다.
 
 ---
 
@@ -193,4 +226,5 @@ lrcman/
 3. UI 문자열 추가/변경 시 하드코딩을 피하고 `en` 및 `ko` 번역 리소스를 동시에 업데이트한다.
 4. 코드 주석은 영문으로 작성하고, 코드·주석·UI 텍스트에 이모지를 사용하지 않는다.
 5. 정적 리소스나 동적 임포트가 추가되면 PyInstaller 단일 실행 파일(`dist/LrcMan-v<version>.exe`) 빌드 및 `--smoke-test` 호환성을 함께 고려한다.
-6. 주요 기술 스택, 동작 정책, 디렉토리 구조가 변경되면 이 `AGENTS.md` 문서와 `README.md`를 최신 상태로 유지한다.
+6. 버전을 올릴 때는 4장의 **버전 변경 절차**를 순서대로 따른다.
+7. 주요 기술 스택, 동작 정책, 디렉토리 구조가 변경되면 이 `AGENTS.md` 문서와 `README.md`를 최신 상태로 유지한다.

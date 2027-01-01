@@ -7,6 +7,7 @@ from typing import Any
 
 import httpx
 
+from lrcman import __version__
 from lrcman.core.models import (
     LyricsCandidate,
     LyricsDocument,
@@ -26,7 +27,7 @@ from lrcman.services.providers.base import (
 )
 
 LRCLIB_BASE_URL = "https://lrclib.net/api"
-LRCLIB_USER_AGENT = "lrcman/0.1.0 (https://github.com/lrcman)"
+LRCLIB_USER_AGENT = f"lrcman/{__version__} (https://github.com/lrcman)"
 
 
 class LrclibProvider(LyricsProvider):
