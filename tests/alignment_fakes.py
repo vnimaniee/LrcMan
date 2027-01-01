@@ -2,12 +2,12 @@
 
 Songs are written as (seconds, word) pairs. Every letter is a label of its own and
 lasts 60 ms: two frames of sound and one of silence. A "?" is a sound that no
-lyrics contain.
+lyrics contain. Faint words are unlikely to have been sung, but not impossible.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 import string
 
@@ -36,8 +36,11 @@ class LetterModel(CtcModel):
     doubtful_below = -2.0
     unsung_below = -4.0
 
-    def __init__(self, song: Song = (), seconds: float = 60.0) -> None:
+    def __init__(
+        self, song: Song = (), seconds: float = 60.0, faint: Song = ()
+    ) -> None:
         self.song = song
+        self.faint = faint
         self.seconds = seconds
         self.score_calls = 0
 
@@ -51,14 +54,20 @@ class LetterModel(CtcModel):
         task.report("score", 0, 1)
         self.score_calls += 1
         sounds = np.zeros(round(self.seconds / self.frame_s), int)
-        for start, word in self.song:
-            first = round(start / self.frame_s)
-            for index, letter in enumerate(word):
-                at = first + index * _LETTER_FRAMES
-                sounds[at : at + _LETTER_FRAMES - 1] = _LABELS[letter]
+        for frames, label in self._letters(self.song):
+            sounds[frames] = label
         scores = np.full((len(sounds), len(_LABELS) + 1), -8.0, np.float32)
+        for frames, label in self._letters(self.faint):
+            scores[frames, label] = -1.5
         scores[np.arange(len(sounds)), sounds] = -0.05
         return scores
+
+    def _letters(self, song: Song) -> Iterator[tuple[slice, int]]:
+        for start, word in song:
+            first = round(start / self.frame_s)
+            for at, letter in enumerate(word):
+                begin = first + at * _LETTER_FRAMES
+                yield slice(begin, begin + _LETTER_FRAMES - 1), _LABELS[letter]
 
 
 class LetterEngine(AlignmentEngine):

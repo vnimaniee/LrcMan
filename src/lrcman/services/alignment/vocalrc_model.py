@@ -42,6 +42,9 @@ _MELS = 128
 # Encoder layers mixed by the head; the last one is the regular encoder output.
 _INNER_LAYERS = (8, 12, 16, 20, 24, 28)
 _HEADS = 8
+_VOWELS = frozenset("aeiouæəɚɯʌ")
+# Sounds that a singer can hold: vowels, nasals, liquids, and glides.
+_HELD = _VOWELS | frozenset("mnŋɴlɹɾjw")
 
 
 class VocaLrcModel(CtcModel):
@@ -60,6 +63,7 @@ class VocaLrcModel(CtcModel):
         self._files = files
         config = json.loads(files[HEAD_CONFIG].read_text(encoding="utf-8"))
         self._label_ids = {phone: i for i, phone in enumerate(config["chars"], start=1)}
+        self._phones = dict(enumerate(config["chars"], start=1))
         self._dictionary = phonemes.load_dictionary(files[DICTIONARY])
         self._japanese = JapaneseReader(files[JAPANESE_DICTIONARY])
 
@@ -83,6 +87,10 @@ class VocaLrcModel(CtcModel):
                 [[self._label_ids[p] for p in word if p in self._label_ids] for word in spoken]
             )
         return result
+
+    def can_pause(self, before: int, after: int) -> bool:
+        # The vowel after a consonant such as "k" follows at once.
+        return self._phones[before] in _HELD or self._phones[after] not in _VOWELS
 
     def score(self, samples: np.ndarray, task: AlignmentTask) -> np.ndarray:
         task.report("load")

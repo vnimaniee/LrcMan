@@ -184,14 +184,20 @@ def test_japanese_lines_are_split_and_read(
     assert reader.phones(words) == phones
 
 
+def _vocalrc_model(
+    folder: Path, labels: list[str], dictionary: str = ""
+) -> vocalrc_model.VocaLrcModel:
+    (folder / "joint.json").write_text(json.dumps({"chars": labels}), "utf-8")
+    (folder / "cmudict.dict").write_text(dictionary, "utf-8")
+    names = [file.name for file in VocaLrcEngine.files]
+    return vocalrc_model.VocaLrcModel({name: folder / name for name in names})
+
+
 def test_model_reads_each_part_of_mixed_lyrics(
     tmp_path: Path, reader: japanese.JapaneseReader
 ) -> None:
     labels = sorted(set("aiueoəɴkstnhmjɾwgzdbplvð"))
-    (tmp_path / "joint.json").write_text(json.dumps({"chars": labels}), "utf-8")
-    (tmp_path / "cmudict.dict").write_text("love L AH1 V\ntwo T UW1\n", "utf-8")
-    names = [file.name for file in VocaLrcEngine.files]
-    model = vocalrc_model.VocaLrcModel({name: tmp_path / name for name in names})
+    model = _vocalrc_model(tmp_path, labels, "love L AH1 V\ntwo T UW1\n")
     model._japanese = reader
 
     def read(lines: list[str]) -> list[list[str]]:
@@ -201,6 +207,13 @@ def test_model_reads_each_part_of_mixed_lyrics(
     assert read(["私はlove", "愛", "사랑 2"]) == [["watai", "wa", "ləv"], ["ai"], ["saɾa", "i"]]
     # Without kana, the characters are Chinese, and words are split at spaces only.
     assert read(["愛 love", "2"]) == [["", "ləv"], ["tu"]]
+
+
+def test_only_vowels_follow_short_consonants_at_once(tmp_path: Path) -> None:
+    model = _vocalrc_model(tmp_path, list("kans"))
+    k, a, n, s = range(1, 5)
+    assert all(model.can_pause(*pair) for pair in [(a, k), (a, n), (n, a), (s, k)])
+    assert not any(model.can_pause(*pair) for pair in [(k, a), (s, a)])
 
 
 def test_blank_lines_have_no_words(reader: japanese.JapaneseReader) -> None:
@@ -264,6 +277,45 @@ def test_words_of_a_line_stay_together() -> None:
     model = LetterModel([(1.0, "oh"), (31.0, "you")])
     [line] = _align(model, LineRequest(("oh ", "you")))
     assert [span[0] for span in line.spans] == pytest.approx([31.0, 31.0], abs=0.1)
+
+
+def test_a_singer_may_pause_for_seconds_after_a_word() -> None:
+    model = LetterModel([(1.0, "oh"), (8.5, "you")], faint=[(8.3, "oh")])
+    [line] = _align(model, LineRequest(("oh ", "you")))
+    assert [span[0] for span in line.spans] == pytest.approx([1.0, 8.5])
+
+
+def test_a_consonant_is_not_torn_from_its_vowel() -> None:
+    class SyllableModel(LetterModel):
+        def can_pause(self, before: int, after: int) -> bool:
+            return after != self.tokens([["a"]])[0][0][0]
+
+    song = [(3.0, "k"), (5.0, "atie")]
+    for model, start in ((LetterModel, 3.0), (SyllableModel, 4.94)):
+        [line] = _align(model(song, faint=[(4.94, "k")]), LineRequest(("katie",)))
+        assert line.spans[0][0] == pytest.approx(start, abs=0.03)
+
+
+def test_identical_lines_share_a_rhythm_unless_they_are_sung_differently() -> None:
+    words = ("oh ", "you ", "love")
+    expected = [[4.5, 5, 6], [11, 14, 15], [21, 24, 25], [31, 34, 35]]
+    song = [pair for starts in expected for pair in zip(starts, ("oh", "you", "love"))]
+    # In the last line, "oh" is hard to hear and seems to be closer to "you".
+    song.remove((31, "oh"))
+    model = LetterModel(song, faint=[(31.0, "oh"), (33.8, "oh")])
+
+    [alone] = _align(model, LineRequest(words, (31.0, 36.0)))
+    assert alone.spans[0][0] == pytest.approx(33.8, abs=0.03)
+    for line, starts in zip(_align(model, *[LineRequest(words)] * 4), expected):
+        assert [span[0] for span in line.spans] == pytest.approx(starts, abs=0.03)
+
+
+def test_audio_wins_over_the_rhythm_of_an_identical_line() -> None:
+    song = [(1.0, "oh"), (4.0, "you"), (14.0, "you")]
+    model = LetterModel(song, faint=[(13.5, "oh")])
+    first, second = _align(model, *[LineRequest(("oh ", "you"))] * 2)
+    assert first.spans[0][0] == pytest.approx(1.0)
+    assert second.spans[0][0] == pytest.approx(13.5, abs=0.03)
 
 
 def test_alignment_reports_impossible_lyrics_and_stops_when_cancelled() -> None:
