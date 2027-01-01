@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import os
 from pathlib import Path
@@ -13,13 +14,19 @@ import zipfile
 import numpy as np
 import pytest
 
-from lrcman.services.alignment import openvino_runtime, phonemes, vocalrc_model
+from lrcman.services.alignment import (
+    japanese,
+    openvino_runtime,
+    phonemes,
+    vocalrc_model,
+)
 from lrcman.services.alignment.base import (
     AlignmentCancelled,
     AlignmentError,
     AlignmentTask,
     LineRequest,
 )
+from lrcman.services.alignment.vocalrc import VocaLrcEngine
 from tests.alignment_fakes import LetterModel
 
 _DICTIONARY = {
@@ -52,7 +59,7 @@ _DICTIONARY = {
     ],
 )
 def test_korean_words_follow_sound_changes(word: str, expected: str) -> None:
-    assert phonemes.phones(word, {}, korean_digits=True) == expected
+    assert phonemes.phones(word, {}, digits="ko") == expected
 
 
 @pytest.mark.parametrize(
@@ -69,15 +76,135 @@ def test_korean_words_follow_sound_changes(word: str, expected: str) -> None:
     ],
 )
 def test_english_words_use_the_dictionary_loosely(word: str, expected: str) -> None:
-    assert phonemes.phones(word, _DICTIONARY, korean_digits=False) == expected
+    assert phonemes.phones(word, _DICTIONARY, digits="en") == expected
 
 
 def test_readable_scripts_and_digit_language() -> None:
-    assert phonemes.can_read("사랑") and phonemes.can_read("café") and phonemes.can_read("7")
-    assert not phonemes.can_read("さよなら") and not phonemes.can_read("~ ♪ ~")
+    for text in ("사랑", "café", "7", "さよなら"):
+        assert phonemes.can_read(text, text)
+    assert not phonemes.can_read("~ ♪ ~", "~ ♪ ~")
+    assert phonemes.can_read("桜", "桜\nさよなら")
+    assert not phonemes.can_read("我愛你", "我愛你\nlove")  # Chinese
     lines = [["사랑해", "2"], ["love", "2"], ["2", "3"]]
-    assert phonemes.korean_digit_lines(lines) == [True, False, True]
-    assert phonemes.korean_digit_lines(lines[1:]) == [False, False]
+    assert phonemes.digit_languages(lines) == ["ko", "en", "ko"]
+    assert phonemes.digit_languages(lines[1:]) == ["en", "en"]
+    assert phonemes.digit_languages([["24時"], ["夜に"], ["7"]]) == ["ja", "ja", "ja"]
+
+
+@pytest.mark.parametrize(
+    ("reading", "expected"),
+    [
+        ("キョウ", "kjoo"),
+        ("トウキョウ", "tookjoo"),
+        ("キレイ", "kiɾee"),
+        ("ズット", "zuʔto"),
+        ("シャシン", "ʃaʃiɴ"),
+        ("ジュウ", "dʒuu"),
+        ("ファンタジー", "faɴtadʒii"),
+        ("ウィンター", "wiɴtaa"),
+        ("ティー", "tii"),
+        ("ネェ", "nee"),
+        ("ヴァイオリン", "vaioɾiɴ"),
+    ],
+)
+def test_kana_become_phones(reading: str, expected: str) -> None:
+    assert japanese.kana_phones(reading) == expected
+
+
+def test_japanese_numbers() -> None:
+    numbers = {"24": "nidʒuujoɴ", "300": "saɴbjaku", "1810": "seɴhaʔpjakudʒuu"}
+    assert {n: japanese.number_phones(n) for n in numbers} == numbers
+    assert japanese.number_phones("007") == "zeɾozeɾonana"
+
+
+# Words as Sudachi returns them: text, reading, part of speech, and verb form.
+_SUDACHI = [
+    ("私", "ワタクシ", "代名詞", "*", "*"),
+    ("は", "ハ", "助詞", "係助詞", "*"),
+    ("何", "ナン", "代名詞", "*", "*"),
+    ("を", "ヲ", "助詞", "格助詞", "*"),
+    ("思う", "オモウ", "動詞", "一般", "連体形-一般"),
+    ("行こう", "イコウ", "動詞", "一般", "意志推量形"),
+    ("溶け", "トケ", "動詞", "一般", "連用形-一般"),
+    ("て", "テ", "助詞", "接続助詞", "*"),
+    ("2人", "フタリ", "名詞", "普通名詞", "*"),
+    ("24", "ニヨン", "名詞", "数詞", "*"),
+    ("100万", "イチレイレイマン", "名詞", "数詞", "*"),
+    ("時", "ジ", "名詞", "助数詞", "*"),
+    ("き", "キ", "動詞", "一般", "連用形-一般"),
+    ("ゃりー", "ャリー", "名詞", "*", "*"),
+    ("愛", "アイ", "名詞", "*", "*"),
+]
+
+
+class _Tokenizer:
+    def tokenize(self, text: str) -> list[types.SimpleNamespace]:
+        tokens = []
+        while text:
+            word = next(word for word in _SUDACHI if text.startswith(word[0]))
+            surface, reading, kind, detail, form = word
+            tokens.append(
+                types.SimpleNamespace(
+                    surface=lambda s=surface: s,
+                    reading_form=lambda r=reading: r,
+                    part_of_speech=lambda p=(kind, detail, "*", "*", "*", form): p,
+                )
+            )
+            text = text[len(surface) :]
+        return tokens
+
+
+@pytest.fixture
+def reader() -> japanese.JapaneseReader:
+    reader = japanese.JapaneseReader(Path("missing.dic"))
+    reader._tokenizer = _Tokenizer()
+    return reader
+
+
+@pytest.mark.parametrize(
+    ("words", "phones"),
+    [
+        # Particles are pronounced differently, and some words have a sung reading.
+        (("私", "は", "何", "を", "思う"), ["wataʃi", "wa", "nani", "o", "omou"]),
+        # Endings belong to the word before them; "ou" is long in "let's go".
+        (("溶けて", "行こう"), ["tokete", "ikoo"]),
+        # A syllable is never torn apart.
+        (("きゃりー", "は"), ["kjaɾii", "wa"]),
+        # Spaces, brackets, full-width digits, and other scripts.
+        (("  私　", "「愛」 ", "２４", "時"), ["wataʃi", "ai", "nidʒuujoɴ", "dʒi"]),
+        (("100万", "2人", "愛"), ["hjakumaɴ", "futaɾi", "ai"]),
+        (("愛", "(love) ", "you", "私"), ["ai", None, None, "wataʃi"]),
+        (("♪ ", "愛", "사랑"), [None, "ai", None]),
+    ],
+)
+def test_japanese_lines_are_split_and_read(
+    reader: japanese.JapaneseReader, words: tuple[str, ...], phones: list[str | None]
+) -> None:
+    assert reader.split("".join(words)) == words
+    assert reader.phones(words) == phones
+
+
+def test_model_reads_each_part_of_mixed_lyrics(
+    tmp_path: Path, reader: japanese.JapaneseReader
+) -> None:
+    labels = sorted(set("aiueoəɴkstnhmjɾwgzdbplvð"))
+    (tmp_path / "joint.json").write_text(json.dumps({"chars": labels}), "utf-8")
+    (tmp_path / "cmudict.dict").write_text("love L AH1 V\ntwo T UW1\n", "utf-8")
+    names = [file.name for file in VocaLrcEngine.files]
+    model = vocalrc_model.VocaLrcModel({name: tmp_path / name for name in names})
+    model._japanese = reader
+
+    def read(lines: list[str]) -> list[list[str]]:
+        tokens = model.tokens(model.split(lines))
+        return [["".join(labels[i - 1] for i in word) for word in line] for line in tokens]
+
+    assert read(["私はlove", "愛", "사랑 2"]) == [["watai", "wa", "ləv"], ["ai"], ["saɾa", "i"]]
+    # Without kana, the characters are Chinese, and words are split at spaces only.
+    assert read(["愛 love", "2"]) == [["", "ləv"], ["tu"]]
+
+
+def test_blank_lines_have_no_words(reader: japanese.JapaneseReader) -> None:
+    assert reader.split("") == reader.split("  ") == ()
 
 
 # ----------------------------------------------------------------------

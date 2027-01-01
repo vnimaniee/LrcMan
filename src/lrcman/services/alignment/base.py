@@ -10,6 +10,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+import re
 import threading
 from typing import TYPE_CHECKING, Any
 
@@ -65,12 +66,23 @@ class AlignmentTask:
 
 @dataclass(frozen=True)
 class ModelFile:
-    """One downloadable model file, pinned to an exact revision and checksum."""
+    """One downloadable model file, pinned to an exact revision and checksum.
+
+    If the file is published only inside a zip archive, ``url``, ``size``, and
+    ``sha256`` describe the archive, and just ``archive_member`` is kept.
+    """
 
     name: str
     url: str
     size: int
     sha256: str
+    archive_member: str = ""
+    unpacked_size: int = 0
+
+    @property
+    def stored_size(self) -> int:
+        """Return the size in the model folder in bytes."""
+        return self.unpacked_size if self.archive_member else self.size
 
 
 @dataclass(frozen=True)
@@ -100,6 +112,10 @@ class AlignmentModel(ABC):
     # Line confidence, on the model's own scale, below which a line should be
     # checked by ear.
     doubtful_below: float
+
+    def split(self, lines: Sequence[str]) -> list[tuple[str, ...]]:
+        """Split each line into the words to time; joining them restores the line."""
+        return [tuple(re.findall(r"\s*\S+\s*", line)) for line in lines]
 
     @abstractmethod
     def score(self, samples: np.ndarray, task: AlignmentTask) -> Any:
@@ -135,8 +151,10 @@ class AlignmentEngine(ABC):
         return sum(file.size for file in self.files)
 
     @abstractmethod
-    def can_read(self, text: str) -> bool:
+    def can_read(self, text: str, lyrics: str) -> bool:
         """Return True if the engine knows how any part of the text is pronounced.
+
+        ``lyrics`` is the whole song, which may tell the language of the text.
 
         Called before the model files are downloaded, so it must not need them.
         """

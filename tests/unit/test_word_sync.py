@@ -336,10 +336,12 @@ def test_built_in_engines_are_pinned_and_translated() -> None:
     ]
     for engine in create_default_engine_registry().list_engines():
         assert all(engine.display_name_key in catalog for catalog in catalogs)
-        assert engine.can_read("사랑") and not engine.can_read("♪")
+        assert engine.can_read("사랑", "사랑") and not engine.can_read("♪", "♪")
         for file in engine.files:
-            # A branch name instead of a commit could change under our feet.
-            assert re.search(r"/[0-9a-f]{40}/", file.url) and file.url.startswith("https")
+            # A branch name instead of a commit could change under our feet. PyPI
+            # has the checksum in the path.
+            pinned = r"/[0-9a-f]{40}/|^https://files\.pythonhosted\.org/"
+            assert re.search(pinned, file.url) and file.url.startswith("https")
             assert re.fullmatch(r"[0-9a-f]{64}", file.sha256) and file.size > 0
 
 
@@ -357,7 +359,7 @@ def test_every_error_and_stage_has_a_message() -> None:
 def test_app_starts_without_loading_the_inference_libraries() -> None:
     code = (
         "import sys, lrcman.ui.main_window\n"
-        "assert not {'numpy', 'openvino'} & sys.modules.keys()"
+        "assert not {'numpy', 'openvino', 'sudachipy'} & sys.modules.keys()"
     )
     environment = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
     subprocess.run([sys.executable, "-c", code], check=True, env=environment)

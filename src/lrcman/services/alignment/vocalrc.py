@@ -20,16 +20,21 @@ _CMUDICT = (
     "https://raw.githubusercontent.com/cmusphinx/cmudict/"
     "74790861f652b15e4ac49015a90074ad62a27690"
 )
+_SUDACHIDICT = (
+    "https://files.pythonhosted.org/packages/a7/e3/"
+    "b6e1c3869ed6278cdae6bb237b886bac92531a9081d0877e08ebaa2423d4"
+)
 
 ENCODER_GRAPH = "openvino_encoder_model.xml"
 ENCODER_WEIGHTS = "openvino_encoder_model.bin"
 HEAD_WEIGHTS = "weights.pt"
 HEAD_CONFIG = "joint.json"
 DICTIONARY = "cmudict.dict"
+JAPANESE_DICTIONARY = "sudachi_small.dic"
 
 
 class VocaLrcEngine(AlignmentEngine):
-    """Korean and English phone alignment on the Whisper large-v3-turbo encoder."""
+    """Korean, Japanese, and English phone alignment on the Whisper large-v3-turbo encoder."""
 
     engine_id = "vocalrc"
     display_name_key = "word_sync.engine.vocalrc"
@@ -65,16 +70,32 @@ class VocaLrcEngine(AlignmentEngine):
             size=3_618_488,
             sha256="81917843c7f44ce2b094ac63873c2c7a4cf802040792c455ba3ca406891c3d22",
         ),
+        ModelFile(
+            name=JAPANESE_DICTIONARY,
+            url=f"{_SUDACHIDICT}/sudachidict_small-20261015-py3-none-any.whl",
+            size=42_482_871,
+            sha256="37e4b4c15e483d84dcdfe8fb05545c9dd8fcab806fd2146eaa8c2e804b31d403",
+            archive_member="sudachidict_small/resources/system.dic",
+            unpacked_size=115_306_595,
+        ),
     )
 
-    def can_read(self, text: str) -> bool:
-        """Return True for text with Hangul, Latin letters, or digits."""
-        return phonemes.can_read(text)
+    def can_read(self, text: str, lyrics: str) -> bool:
+        """Return True for text with Hangul, kana, Latin letters, or digits.
+
+        Kanji count only in lyrics with kana, because the others are Chinese.
+        """
+        return phonemes.can_read(text, lyrics)
 
     # numpy and OpenVINO are slow to import, so they are loaded only when needed.
     def check_runtime(self) -> None:
-        from lrcman.services.alignment import openvino_runtime, vocalrc_model  # noqa: F401
+        from lrcman.services.alignment import (
+            japanese,
+            openvino_runtime,
+            vocalrc_model,  # noqa: F401
+        )
 
+        japanese.check_runtime()
         openvino_runtime.check_runtime()
 
     def load(self, files: Mapping[str, Path]) -> AlignmentModel:

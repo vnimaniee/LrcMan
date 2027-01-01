@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import time
+import zipfile
 
 import httpx
 
@@ -54,7 +55,7 @@ class ModelStore:
             file
             for file in engine.files
             if verified.get(file.name) != file.sha256
-            or not _has_size(self.folder(engine) / file.name, file.size)
+            or not _has_size(self.folder(engine) / file.name, file.stored_size)
         ]
 
     def is_installed(self, engine: AlignmentEngine) -> bool:
@@ -78,7 +79,7 @@ class ModelStore:
         total = sum(file.size for file in missing)
         try:
             folder.mkdir(parents=True, exist_ok=True)
-            needed = self.remaining_bytes(engine)
+            needed = self.remaining_bytes(engine) + sum(f.unpacked_size for f in missing)
             if shutil.disk_usage(folder).free < needed:
                 raise AlignmentError("word_sync.error.disk_space", f"{needed / 1e6:.0f} MB")
             done = 0
@@ -139,7 +140,10 @@ class ModelStore:
         if _sha256(part, task) != file.sha256 or not _has_size(part, file.size):
             part.unlink()
             raise AlignmentError("word_sync.error.checksum", file.name)
-        os.replace(part, folder / file.name)
+        if file.archive_member:
+            _extract(part, file, folder / file.name, task)
+        else:
+            os.replace(part, folder / file.name)
 
     @staticmethod
     def _fetch(
@@ -197,6 +201,24 @@ def _size_of(path: Path) -> int:
 
 def _has_size(path: Path, size: int) -> bool:
     return path.is_file() and _size_of(path) == size
+
+
+def _extract(archive: Path, file: ModelFile, target: Path, task: AlignmentTask) -> None:
+    """Replace a verified archive with the one file that is needed from it."""
+    temporary = target.with_name(f"{target.name}.tmp")
+    try:
+        with (
+            zipfile.ZipFile(archive) as container,
+            container.open(file.archive_member) as source,
+            temporary.open("wb") as out,
+        ):
+            while chunk := source.read(_CHUNK_BYTES):
+                task.check()
+                out.write(chunk)
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    archive.unlink()
 
 
 def _sha256(path: Path, task: AlignmentTask) -> str:

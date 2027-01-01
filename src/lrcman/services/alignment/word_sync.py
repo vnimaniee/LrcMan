@@ -79,10 +79,11 @@ class WordSyncService:
         self, engine: AlignmentEngine, document: LyricsDocument
     ) -> list[int]:
         """Return the rows whose words the engine can pronounce."""
+        lyrics = "\n".join(line.text for line in document.lines)
         return [
             row
             for row, line in enumerate(document.lines)
-            if _is_readable(engine, line.text)
+            if _is_readable(engine, line.text, lyrics)
         ]
 
     def sync(
@@ -113,10 +114,9 @@ class WordSyncService:
         task.report("align")
         readable = set(self.alignable_rows(engine, document))
         order = _sung_order(document.lines)
-        words = [
-            _split_words(document.lines[row].text) if row in readable else ()
-            for row in order
-        ]
+        words = model.split(
+            [document.lines[row].text if row in readable else "" for row in order]
+        )
         starts = [document.lines[row].start_ms for row in order]
         alignments = _align(model, scores, words, starts, task)
 
@@ -198,17 +198,13 @@ class WordSyncService:
         return self._scores[key]
 
 
-def _is_readable(engine: AlignmentEngine, text: str) -> bool:
+def _is_readable(engine: AlignmentEngine, text: str, lyrics: str) -> bool:
     """Return True if the engine can read at least half of the line's words."""
     if re.fullmatch(r"\s*\[.*\]\s*", text):
         return False  # A section label such as [Chorus].
     words = [word for word in text.split() if any(ch.isalnum() for ch in word)]
-    return bool(words) and 2 * sum(map(engine.can_read, words)) >= len(words)
-
-
-def _split_words(text: str) -> tuple[str, ...]:
-    """Split a line after its spaces; joining the parts restores the line."""
-    return tuple(re.findall(r"\s*\S+\s*", text))
+    readable = sum(engine.can_read(word, lyrics) for word in words)
+    return bool(words) and 2 * readable >= len(words)
 
 
 def _sung_order(lines: Sequence[LyricsLine]) -> list[int]:

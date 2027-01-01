@@ -23,9 +23,11 @@ import numpy as np
 from lrcman.services.alignment import phonemes
 from lrcman.services.alignment.base import SAMPLE_RATE, AlignmentTask
 from lrcman.services.alignment.ctc import CtcModel
+from lrcman.services.alignment.japanese import JapaneseReader, has_kana
 from lrcman.services.alignment.openvino_runtime import create_core
 from lrcman.services.alignment.vocalrc import (
     DICTIONARY,
+    JAPANESE_DICTIONARY,
     ENCODER_GRAPH,
     ENCODER_WEIGHTS,
     HEAD_CONFIG,
@@ -43,7 +45,7 @@ _HEADS = 8
 
 
 class VocaLrcModel(CtcModel):
-    """Phone log-probabilities every 20 ms, for Korean and English lyrics."""
+    """Phone log-probabilities every 20 ms, for Korean, Japanese, and English lyrics."""
 
     frame_s = _FRAME / SAMPLE_RATE
     blank = 0
@@ -59,21 +61,28 @@ class VocaLrcModel(CtcModel):
         config = json.loads(files[HEAD_CONFIG].read_text(encoding="utf-8"))
         self._label_ids = {phone: i for i, phone in enumerate(config["chars"], start=1)}
         self._dictionary = phonemes.load_dictionary(files[DICTIONARY])
+        self._japanese = JapaneseReader(files[JAPANESE_DICTIONARY])
+
+    def split(self, lines: Sequence[str]) -> list[tuple[str, ...]]:
+        if not any(map(has_kana, lines)):
+            return super().split(lines)
+        return [self._japanese.split(line) for line in lines]
 
     def tokens(self, lines: Sequence[Sequence[str]]) -> list[list[list[int]]]:
-        return [
-            [
-                [
-                    self._label_ids[phone]
-                    for phone in phonemes.phones(
-                        word, self._dictionary, korean_digits=korean_digits
-                    )
-                    if phone in self._label_ids
-                ]
-                for word in words
+        japanese = any(has_kana(word) for words in lines for word in words)
+        result = []
+        for words, digits in zip(lines, phonemes.digit_languages(lines)):
+            readings = self._japanese.phones(words) if japanese else [None] * len(words)
+            spoken = [
+                phonemes.phones(word, self._dictionary, digits=digits)
+                if reading is None
+                else reading
+                for word, reading in zip(words, readings)
             ]
-            for words, korean_digits in zip(lines, phonemes.korean_digit_lines(lines))
-        ]
+            result.append(
+                [[self._label_ids[p] for p in word if p in self._label_ids] for word in spoken]
+            )
+        return result
 
     def score(self, samples: np.ndarray, task: AlignmentTask) -> np.ndarray:
         task.report("load")

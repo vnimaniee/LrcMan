@@ -12,6 +12,8 @@ from pathlib import Path
 import re
 import unicodedata
 
+from lrcman.services.alignment.japanese import has_han, has_kana, number_phones
+
 _HANGUL = re.compile("[가-힣]")
 _READABLE = re.compile("[가-힣A-Za-z0-9]")
 # Runs of one script; a hyphen or apostrophe may join Latin letters.
@@ -62,9 +64,11 @@ _GRAPHEME = re.compile("|".join([*_GRAPHEMES, "."]))
 _DIGITS = "zero one two three four five six seven eight nine".split()
 
 
-def can_read(text: str) -> bool:
-    """Return True if any part of the text can be converted to phones."""
-    return _READABLE.search(_fold(text)) is not None
+def can_read(text: str, lyrics: str) -> bool:
+    """Return True if any part of a text from the lyrics can be converted to phones."""
+    if _READABLE.search(_fold(text)) is not None or has_kana(text):
+        return True
+    return has_han(text) and has_kana(lyrics)  # Otherwise it is Chinese.
 
 
 def has_hangul(text: str) -> bool:
@@ -82,34 +86,46 @@ def load_dictionary(path: Path) -> dict[str, str]:
     return entries
 
 
-def phones(text: str, dictionary: Mapping[str, str], *, korean_digits: bool) -> str:
-    """Convert a written word to phones; unreadable characters are dropped."""
+def phones(text: str, dictionary: Mapping[str, str], *, digits: str) -> str:
+    """Convert a Korean or English word to phones; other characters are dropped.
+
+    ``digits`` is the language that numbers are read in: "ko", "ja", or "en".
+    """
     out: list[str] = []
     for run in _RUNS.findall(_fold(text)):
         if _HANGUL.match(run):
             out.append(_korean(run))
         elif not run.isdigit():
             out.append(_english(run, dictionary))
-        elif korean_digits:
+        elif digits == "ko":
             out.append(_korean(_sino_korean(run)))
+        elif digits == "ja":
+            out.append(number_phones(run))
         else:
             out.extend(_english(_DIGITS[int(digit)], dictionary) for digit in run)
     return "".join(out)
 
 
-def korean_digit_lines(lines: Sequence[Sequence[str]]) -> list[bool]:
-    """Decide per line whether digits are read in Korean.
+def digit_languages(lines: Sequence[Sequence[str]]) -> list[str]:
+    """Decide per line in which language digits are read: "ko", "ja", or "en".
 
     A line with letters follows its own script; a line of digits only follows the
     majority of the song.
     """
-    hangul = [any(has_hangul(word) for word in words) for words in lines]
-    letters = [any(ch.isalpha() for word in words for ch in word) for words in lines]
-    song_is_korean = 2 * sum(hangul) >= sum(letters) and any(hangul)
-    return [
-        korean if lettered else song_is_korean
-        for korean, lettered in zip(hangul, letters)
+    texts = ["".join(words) for words in lines]
+    japanese = any(map(has_kana, texts))
+    languages = [
+        "ko"
+        if has_hangul(text)
+        else "ja"
+        if japanese and (has_kana(text) or has_han(text))
+        else "en"
+        if any(ch.isalpha() for ch in text)
+        else None
+        for text in texts
     ]
+    song = max(("ko", "ja", "en"), key=languages.count) if any(languages) else "en"
+    return [language or song for language in languages]
 
 
 def _fold(text: str) -> str:

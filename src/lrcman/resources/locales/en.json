@@ -221,7 +221,7 @@
   "word_sync.stage.score": "Analyzing the song... {percent}%",
   "word_sync.stage.align": "Matching the lyrics...",
   "word_sync.stage.stopping": "Stopping...",
-  "word_sync.engine.vocalrc": "VocaLRC v1 (Korean, English)",
+  "word_sync.engine.vocalrc": "VocaLRC v1 (Korean, Japanese, English)",
   "word_sync.error.runtime": "The analysis engine does not work on this computer: {detail}",
   "word_sync.error.disk_space": "Not enough disk space. The model needs another {detail}.",
   "word_sync.error.storage": "The model files could not be saved or deleted: {detail}",

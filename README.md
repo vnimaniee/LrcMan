@@ -37,9 +37,9 @@
   - **Source Text Editor (Advanced)**: lossless `TTML` editing (plus `ELRC` and `LRC`) with XML validation and one-click removal of formatting newlines between `<span>` elements inside `<p>` tags.
   - Asks before unsaved edits are lost, whether you close the editor, remove its track, or exit.
 
-- **Automatic Line and Word Sync (Korean and English)**
+- **Automatic Line and Word Sync (Korean, Japanese, and English)**
   - Finds the timestamps of lyrics by analyzing the song. In the editor, **Auto-Sync Lines...** gives plain lyrics a start time for every line, and **Auto-Sync Words...** turns plain or line-synced lyrics into word-synced lyrics.
-  - Runs entirely on your computer's CPU; no music or lyrics are uploaded. The model (about 675 MB) is downloaded from its original source on first use and can be deleted again in the same window.
+  - Runs entirely on your computer's CPU; no music or lyrics are uploaded. The model (about 720 MB) is downloaded from its original source on first use and can be deleted again in the same window.
   - Copes with lyrics whose line times are shifted and with lines that are not sung, such as section labels and credits. Highlights lines that should be checked by ear, and lines whose time could only be guessed.
   - Extensible `AlignmentEngine` registry for adding or replacing models without modifying the editor.
 
@@ -157,7 +157,7 @@ lrcman/
 
 ## Third-Party Work
 
-Automatic word sync builds on [VocaLRC](https://github.com/Backas03/VocaLRC), OpenAI's Whisper, and [OpenVINO](https://github.com/openvinotoolkit/openvino). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for details and licenses.
+Automatic word sync builds on [VocaLRC](https://github.com/Backas03/VocaLRC), OpenAI's Whisper, [OpenVINO](https://github.com/openvinotoolkit/openvino), and [Sudachi](https://github.com/WorksApplications/Sudachi). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for details and licenses.
 
 ---
 

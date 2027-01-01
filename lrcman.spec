@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import re
 
-from PyInstaller.utils.hooks import copy_metadata
+from PyInstaller.utils.hooks import collect_data_files, copy_metadata
 
 # Importing openvino during the analysis must not report usage to its vendor.
 os.environ["OPENVINO_TELEMETRY_OPTOUT"] = "1"
@@ -51,9 +51,12 @@ a = Analysis(
     datas=[
         ("src/lrcman/resources", "lrcman/resources"),
         ("THIRD_PARTY_NOTICES.md", "."),
-        # License texts of the inference libraries.
+        # Settings of the Japanese word splitter; its dictionary is downloaded.
+        *collect_data_files("sudachipy"),
+        # License texts of the libraries behind automatic sync.
         *copy_metadata("openvino"),
         *copy_metadata("numpy"),
+        *copy_metadata("sudachipy"),
     ],
     hiddenimports=["openvino._pyopenvino"],
     hookspath=[],

@@ -221,7 +221,7 @@
   "word_sync.stage.score": "노래 분석 중... {percent}%",
   "word_sync.stage.align": "가사와 맞추는 중...",
   "word_sync.stage.stopping": "중단하는 중...",
-  "word_sync.engine.vocalrc": "VocaLRC v1 (한국어, 영어)",
+  "word_sync.engine.vocalrc": "VocaLRC v1 (한국어, 일본어, 영어)",
   "word_sync.error.runtime": "이 컴퓨터에서 분석 엔진을 실행할 수 없습니다: {detail}",
   "word_sync.error.disk_space": "디스크 공간이 부족합니다. 모델을 받으려면 {detail}가 더 필요합니다.",
   "word_sync.error.storage": "모델 파일을 저장하거나 삭제하지 못했습니다: {detail}",

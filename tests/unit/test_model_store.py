@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 import hashlib
+import io
 from pathlib import Path
 import shutil
 from types import SimpleNamespace
+import zipfile
 
 import httpx
 import pytest
@@ -162,6 +164,74 @@ def test_wrong_files_are_never_installed(
     store.remove(engine)
     store.install(engine, AlignmentTask())
     _assert_installed(store, engine)
+
+
+@pytest.fixture
+def archive_engine(server: _Server) -> _Engine:
+    """An engine that needs one file out of an archive."""
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as container:
+        container.writestr("package/data.dic", _CONTENT["big.bin"])
+        container.writestr("package/readme.txt", "not needed")
+    data = server.content["package.whl"] = packed.getvalue()
+    engine = _Engine()
+    engine.files = (
+        ModelFile(
+            name="data.dic",
+            url="https://models.test/package.whl",
+            size=len(data),
+            sha256=hashlib.sha256(data).hexdigest(),
+            archive_member="package/data.dic",
+            unpacked_size=len(_CONTENT["big.bin"]),
+        ),
+    )
+    return engine
+
+
+def test_only_the_needed_file_of_an_archive_is_kept(
+    store: ModelStore, server: _Server, archive_engine: _Engine
+) -> None:
+    assert store.remaining_bytes(archive_engine) == len(server.content["package.whl"])
+    store.install(archive_engine, AlignmentTask())
+    assert store.is_installed(archive_engine)
+    path = store.paths(archive_engine)["data.dic"]
+    assert path.read_bytes() == _CONTENT["big.bin"]
+    assert {p.name for p in path.parent.iterdir()} == {"data.dic", "installed.json"}
+
+    path.write_bytes(b"damaged")
+    assert not store.is_installed(archive_engine)
+
+
+def test_cancelled_unpacking_continues_without_a_new_download(
+    store: ModelStore, server: _Server, archive_engine: _Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    task = AlignmentTask()
+    extract = model_store._extract
+
+    def cancel_and_extract(*args: object) -> None:
+        task.cancel()
+        extract(*args)
+
+    monkeypatch.setattr(model_store, "_extract", cancel_and_extract)
+    with pytest.raises(AlignmentCancelled):
+        store.install(archive_engine, task)
+    assert not store.is_installed(archive_engine)
+    assert [p.suffix for p in store.folder(archive_engine).iterdir()] == [".part"]
+
+    monkeypatch.setattr(model_store, "_extract", extract)
+    store.install(archive_engine, AlignmentTask())
+    assert store.is_installed(archive_engine) and len(server.requests) == 1
+
+
+def test_disk_space_includes_the_unpacked_file(
+    store: ModelStore, archive_engine: _Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        shutil, "disk_usage", lambda _path: SimpleNamespace(free=5_000_000)
+    )
+    with pytest.raises(AlignmentError) as caught:
+        store.install(archive_engine, AlignmentTask())
+    assert caught.value.key == "word_sync.error.disk_space"
 
 
 def test_missing_file_fails_at_once(store: ModelStore, server: _Server) -> None:

@@ -72,7 +72,7 @@ class LetterEngine(AlignmentEngine):
     def __init__(self, model: AlignmentModel | None = None) -> None:
         self.model = model if model is not None else LetterModel()
 
-    def can_read(self, text: str) -> bool:
+    def can_read(self, text: str, lyrics: str) -> bool:
         return any(ch in _LABELS for ch in text.lower())
 
     def check_runtime(self) -> None:

@@ -6,8 +6,8 @@ This file covers the third-party work behind LrcMan's automatic line and word sy
 
 ### VocaLRC
 
-`src/lrcman/services/alignment/phonemes.py` and
-`src/lrcman/services/alignment/vocalrc_model.py` are based on
+`phonemes.py`, `japanese.py`, and `vocalrc_model.py` in
+`src/lrcman/services/alignment/` are based on
 [VocaLRC](https://github.com/Backas03/VocaLRC).
 
 ```text
@@ -40,9 +40,10 @@ SOFTWARE.
 | :--- | :--- |
 | [OpenVINO Runtime](https://github.com/openvinotoolkit/openvino), including oneDNN and oneTBB | Apache License 2.0 |
 | [NumPy](https://github.com/numpy/numpy) | BSD 3-Clause, and others for bundled parts |
+| [SudachiPy](https://github.com/WorksApplications/sudachi.rs) | Apache License 2.0 |
 
 Their license texts are packaged with the application in the `licenses` folders of
-`openvino-*.dist-info` and `numpy-*.dist-info`.
+`openvino-*.dist-info`, `numpy-*.dist-info`, and `sudachipy-*.dist-info`.
 
 ## Downloaded on first use
 
@@ -54,3 +55,4 @@ when automatic sync is used for the first time.
 | Encoder of OpenAI's Whisper large-v3-turbo, converted to OpenVINO (int8) | [OpenVINO/whisper-large-v3-turbo-int8-ov](https://huggingface.co/OpenVINO/whisper-large-v3-turbo-int8-ov) | MIT |
 | VocaLRC align v1 | [Backas03/vocalrc-align-v1](https://huggingface.co/Backas03/vocalrc-align-v1) | MIT (the licenses of the individual songs used for training were not verified by its author) |
 | CMU Pronouncing Dictionary | [cmusphinx/cmudict](https://github.com/cmusphinx/cmudict) | BSD 2-Clause |
+| SudachiDict (small edition), for Japanese | [WorksApplications/SudachiDict](https://github.com/WorksApplications/SudachiDict) | Apache License 2.0; includes parts of [UniDic](https://clrd.ninjal.ac.jp/unidic/) (BSD 3-Clause) and [NEologd](https://github.com/neologd/mecab-ipadic-neologd) (Apache License 2.0) |

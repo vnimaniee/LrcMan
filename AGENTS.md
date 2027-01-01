@@ -15,7 +15,7 @@
      - 트랙 더블클릭 시 열리는 별도 **가사 탐색 창**(`LyricsSearchDialog`)에서 구조화 쿼리(아티스트/제목/앨범/트랙 길이/ISRC) 또는 자유 검색 쿼리로 다중 소스 탐색
      - 탐색 없이 트랙의 **기존 임베디드/사이드카 가사 불러오기** 또는 **로컬 가사 파일 불러오기**(`.ttml`/`.elrc`/`.lrc`/`.txt`)
   3. **실시간 오디오 재생 연동 싱크 미리보기**(`LyricsPlayerWidget`: 메인 창 및 탐색 창 모두 지원, 단어 단위 카라오케 하이라이트, 줄/단어 클릭 시크, 가사 영역 포커스 시 `Space` 재생/일시정지, `LRC`/`ELRC`/`TTML`/`기존 가사` 탭, 자동 줄바꿈 토글)
-  4. 별도 **가사 편집 창**(`LyricsEditorDialog`): 시각적 편집(전체 싱크 이동, 줄/단어 타임스탬프·텍스트 편집, 현재 재생 시각 찍기, 재생 위치의 줄/단어 강조 및 자동 스크롤(선택은 변경하지 않음), 단어 자동 분할, 음악을 분석하는 **줄/단어 싱크 자동 맞춤**(일반 텍스트 → 줄/단어 단위, 줄 단위 → 단어 단위, 한국어/영어), 번역/발음 일괄 삭제, Undo/Redo) 및 고급 소스 텍스트 편집(`TTML`/`ELRC`/`LRC`, TTML `<span>` 줄바꿈 제거)
+  4. 별도 **가사 편집 창**(`LyricsEditorDialog`): 시각적 편집(전체 싱크 이동, 줄/단어 타임스탬프·텍스트 편집, 현재 재생 시각 찍기, 재생 위치의 줄/단어 강조 및 자동 스크롤(선택은 변경하지 않음), 단어 자동 분할, 음악을 분석하는 **줄/단어 싱크 자동 맞춤**(일반 텍스트 → 줄/단어 단위, 줄 단위 → 단어 단위, 한국어/일본어/영어), 번역/발음 일괄 삭제, Undo/Redo) 및 고급 소스 텍스트 편집(`TTML`/`ELRC`/`LRC`, TTML `<span>` 줄바꿈 제거)
   5. 음악 파일에 가사 적용: 사이드카 파일(`.ttml`/`.elrc`/`.lrc`) 저장 및/또는 오디오 태그 임베딩(기존 가사/파일 존재 시 덮어쓰기 확인 경고 표시)
 
 ---
@@ -28,7 +28,7 @@
   - 패키지 설치 (Windows): `.venv\Scripts\python.exe -m pip install <package>`
   - editable 재설치 (오프라인 가능): `.venv\Scripts\python.exe -m pip install --no-build-isolation --no-deps -e .`
 - **의존성 관리**: 런타임 의존성과 개발/테스트/빌드 의존성을 분리하여 관리한다.
-  - `requirements.txt`: 런타임 의존성 (`PySide6==6.12.1`, `mutagen==1.48.1`, `httpx==0.29.0`, `PyYAML==6.0.5`, `numpy==2.5.5`, `openvino==2026.5.1`)
+  - `requirements.txt`: 런타임 의존성 (`PySide6==6.12.1`, `mutagen==1.48.1`, `httpx==0.29.0`, `PyYAML==6.0.5`, `numpy==2.5.5`, `openvino==2026.5.1`, `sudachipy==0.7.0`)
     - `numpy`는 `openvino`가 요구하는 범위(`<2.6`) 안에서만 올린다. Python 3.11에는 `numpy 2.5`가 없어 환경 마커로 `2.4.6`을 지정한다.
   - `requirements-dev.txt`: 개발·테스트·빌드 전용 의존성 (`-r requirements.txt` 포함, `pytest==9.2.0`, `pytest-qt==4.5.0`, `pyinstaller==6.22.3`)
   - 패키지를 추가·업그레이드·제거할 때는 역할에 맞는 파일(`requirements.txt` 또는 `requirements-dev.txt`)을 반드시 함께 갱신한다.
@@ -152,11 +152,13 @@
     - **사이드카 파일 (UTF-8)**: `.ttml`, `.elrc`, `.lrc` (`auto`는 `WORD` → `.elrc`, 그 외 `.lrc`)
     - **오디오 태그 임베딩 (`mutagen`)**: `MP3`(`USLT` + `SYLT`), `FLAC`/`OGG`/`Opus`(`LYRICS`), `M4A`(`\xa9lyr`)
 - [x] **줄/단어 싱크 자동 맞춤 (`services/alignment/`, `word_sync_dialog.py`)**: 가사를 이미 알고 있으므로 음성 인식이 아니라 강제 정렬(forced alignment)로 줄과 단어의 시간을 찾는다.
-  - **현재 범위**: 편집 창에서 일반 텍스트 가사를 줄 단위나 단어 단위로, 줄 단위 가사를 단어 단위로 변환한다. 줄 싱크와 단어 싱크는 같은 서비스와 창을 쓰고 `level`(`SyncLevel.LINE`/`WORD`)로 구분한다. 한국어/영어와 CPU 추론만 지원하며, 일괄 처리, 내장 GPU, 일본어는 아직 지원하지 않는다.
+  - **현재 범위**: 편집 창에서 일반 텍스트 가사를 줄 단위나 단어 단위로, 줄 단위 가사를 단어 단위로 변환한다. 줄 싱크와 단어 싱크는 같은 서비스와 창을 쓰고 `level`(`SyncLevel.LINE`/`WORD`)로 구분한다. 한국어/일본어/영어와 CPU 추론만 지원하며, 일괄 처리와 내장 GPU는 아직 지원하지 않는다.
   - **교체 가능한 엔진**: `AlignmentEngine`을 구현해 `create_default_engine_registry()`에 등록하고 번역 키(`display_name_key`)를 추가하면 다운로드, 편집 창, 설정은 수정 없이 동작한다. 먼저 등록한 엔진이 기본값이며, 사용자의 선택은 `settings.json`의 `word_sync_engine`에 저장한다. CTC 계열 모델은 `CtcModel`을 상속해 `score()`와 `tokens()`만 구현하면 된다.
   - **기본 엔진 VocaLRC (`vocalrc`)**: Whisper large-v3-turbo 인코더(OpenVINO int8) + VocaLRC align v1 헤드(`numpy`로 계산). PyTorch/ONNX Runtime은 사용하지 않는다.
   - **모델 파일은 실행 파일에 넣지 않는다**: 처음 사용할 때 원본 저장소에서 내려받아 `%APPDATA%\lrcman\models\<engine_id>\`에 저장한다(`model_store.py`: 이어받기, SHA-256 검증, 삭제). URL은 브랜치가 아닌 커밋에 고정하고 크기와 체크섬을 함께 적는다.
-  - **지연 로딩**: `numpy`와 `openvino`는 정렬을 실행할 때만 임포트한다. 앱 시작 경로(`base`, `registry`, `vocalrc`, `phonemes`, `model_store`, `word_sync`)에서 임포트하지 않는다(테스트로 확인).
+  - **일본어 (`japanese.py`)**: 띄어쓰기가 없고 한자의 읽는 법이 표기에 드러나지 않으므로 `sudachipy`로 단어를 나누고 읽는 법을 찾는다. 조동사·접미사·접속조사는 앞 단어에 붙여 한 단어로 본다. 사전(SudachiDict small, 42 MB, 압축 해제 시 115 MB)은 실행 파일에 넣지 않고 모델 파일의 하나로 내려받는다(`ModelFile.archive_member`: zip에서 필요한 파일만 꺼내 저장). 가나가 하나도 없는 가사의 한자는 중국어로 보고 읽지 않는다.
+  - **단어 나누기**: 단어 경계는 `AlignmentModel.split()`이 정한다(기본은 공백 기준). 나눈 단어를 이으면 원래 줄과 같아야 한다.
+  - **지연 로딩**: `numpy`, `openvino`, `sudachipy`는 정렬을 실행할 때만 임포트한다. 앱 시작 경로(`base`, `registry`, `vocalrc`, `phonemes`, `japanese`, `model_store`, `word_sync`)에서 임포트하지 않는다(테스트로 확인).
   - **OpenVINO 사용 통계 차단**: `import openvino`만 해도 Google Analytics로 사용 정보가 전송되므로 반드시 `openvino_runtime.create_core()`를 통해 사용하고, 스크립트에서 직접 임포트할 때는 먼저 `OPENVINO_TELEMETRY_OPTOUT=1`을 설정한다.
   - **줄 시간 처리**: 줄 시간이 있으면 느슨한 힌트로만 쓴다(구간을 벗어날 때의 감점에 상한을 둠). 다른 버전의 음원처럼 가사가 밀려 있으면 주변 줄의 중앙값으로 어긋난 정도를 추정해 다시 정렬한다.
   - **신뢰도 기준**: 모델별 `unsung_below`보다 안 맞는 줄(작사/작곡 표기, 번역 등)은 노래에 없는 줄로 보고 정렬에서 뺀다. 그대로 끼워 넣으면 주변 줄의 시간이 밀리기 때문이다. `doubtful_below`보다 낮은 줄은 편집 창에서 색과 안내로 표시한다. 잘 맞는 줄이 전체의 10%도 안 되면 다른 곡의 가사로 보고 오류로 끝낸다.
@@ -208,6 +210,7 @@ lrcman/
 │       │   │   ├── audio.py        # Qt 오디오 디코딩 및 16 kHz 모노 리샘플링
 │       │   │   ├── ctc.py          # CTC 강제 정렬 (Viterbi)
 │       │   │   ├── phonemes.py     # 한국어/영어 발음 변환
+│       │   │   ├── japanese.py     # 일본어 단어 나누기 및 발음 변환 (Sudachi)
 │       │   │   ├── openvino_runtime.py  # 사용 통계를 끈 OpenVINO 접근 및 동작 확인
 │       │   │   ├── vocalrc.py      # VocaLRC 엔진 선언 (다운로드 파일 목록)
 │       │   │   └── vocalrc_model.py     # VocaLRC 추론 (인코더 + numpy CTC 헤드)
