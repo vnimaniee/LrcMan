@@ -382,10 +382,10 @@ class MainWindow(QMainWindow):
             existing_raw = read_existing_lyrics_text(track)
             doc = document_from_existing_text(existing_raw, track)
 
-        if self._editor_dialog is not None:
-            self._editor_dialog.close()
-            self._editor_dialog.deleteLater()
-            self._editor_dialog = None
+        previous = self._editor_dialog
+        if previous is not None:
+            previous.close()  # Also resets self._editor_dialog.
+            previous.deleteLater()
 
         # Pause/release main preview audio before opening editor transport.
         self.lyrics_player.release_media()
@@ -569,10 +569,10 @@ class MainWindow(QMainWindow):
         self, track: AudioTrack | None = None
     ) -> LyricsSearchDialog:
         """Open (or replace) the separate Lyrics Search window for a given track."""
-        if self._search_dialog is not None:
-            self._search_dialog.close()
-            self._search_dialog.deleteLater()
-            self._search_dialog = None
+        previous = self._search_dialog
+        if previous is not None:
+            previous.close()  # Also resets self._search_dialog.
+            previous.deleteLater()
 
         # Pause/release main preview audio so search dialog playback does not overlap.
         self.lyrics_player.release_media()

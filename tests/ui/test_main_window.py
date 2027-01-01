@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+import threading
 
 import pytest
+from PySide6.QtCore import QThreadPool
 from PySide6.QtWidgets import QPlainTextEdit
 
 from lrcman import __version__
@@ -85,6 +87,18 @@ class _RecordingProvider(LyricsProvider):
             plain_text=f"Lyrics for {candidate.title}",
             source_provider=self.provider_id,
         )
+
+
+class _PausedProvider(_RecordingProvider):
+    """Provider whose searches wait until the test resumes them."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.resume = threading.Event()
+
+    def search(self, query: TrackQuery, **kwargs) -> list[LyricsCandidate]:
+        self.resume.wait(5)
+        return super().search(query, **kwargs)
 
 
 def test_main_window_initializes_word_wrap_and_live_language_sync(
@@ -292,6 +306,49 @@ def test_double_click_opens_search_window_and_load_displays_in_main_window(
     reloaded = read_audio_metadata(flac_path)
     assert reloaded.has_embedded_lyrics is True
     assert reloaded.embedded_lyrics_sync_level == SyncLevel.WORD
+
+
+def test_reopening_search_and_editor_windows_replaces_the_open_ones(
+    qtbot, tmp_path: Path
+) -> None:
+    flac_path = tmp_path / "a_idol.flac"
+    mp3_path = tmp_path / "b_untagged.mp3"
+    _create_flac(flac_path)
+    _create_mp3(mp3_path, with_tags=False)
+
+    provider = _PausedProvider()
+    window = MainWindow(
+        Translator(language="en"),
+        search_service=LyricsSearchService(ProviderRegistry([provider])),
+        settings=AppSettings(language="en", enabled_providers=["lrclib"]),
+        settings_path=tmp_path / "settings.json",
+    )
+    qtbot.addWidget(window)
+    assert window.add_paths([flac_path, mp3_path]) == 2
+
+    # Choose another track while the open search window is still searching.
+    first_search = window.open_search_dialog(window.tracks[0])
+    first_search.search_button.click()
+    with qtbot.waitSignal(first_search.destroyed):
+        window.tracks_table.cellDoubleClicked.emit(1, 0)
+    second_search = window.search_dialog
+    assert second_search is not None
+    assert second_search.isVisible() is True
+    assert second_search.track == window.tracks[1]
+
+    # The abandoned search ends without touching the new window.
+    provider.resume.set()
+    assert QThreadPool.globalInstance().waitForDone(5000)
+    qtbot.wait(50)
+    assert window.search_dialog is second_search
+    assert second_search.candidates_table.rowCount() == 0
+
+    first_editor = window.open_editor_dialog()
+    assert first_editor is not None
+    with qtbot.waitSignal(first_editor.destroyed):
+        window.edit_lyrics_button.click()
+    assert window.editor_dialog is not None
+    assert window.editor_dialog.isVisible() is True
 
 
 def test_track_status_badges_and_individual_removal(
