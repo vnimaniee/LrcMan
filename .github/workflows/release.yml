@@ -96,12 +96,21 @@ jobs:
           if ($releaseExists) {
             gh release upload $env:TAG_NAME @assets --clobber
           } else {
+            # Put the release commit's changelog above the generated notes.
+            $notesPath = "release-notes.md"
+            .venv\Scripts\python.exe scripts\release_notes.py $notesPath
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to build release notes for $env:TAG_NAME"
+            }
             $ghArgs = @(
               "release", "create", $env:TAG_NAME,
               $exePath, $shaPath,
               "--title", "LrcMan $env:TAG_NAME",
               "--generate-notes"
             )
+            if ((Get-Item $notesPath).Length -gt 0) {
+              $ghArgs += @("--notes-file", $notesPath)
+            }
             if ($env:TAG_NAME -match '-(alpha|beta|rc)') {
               $ghArgs += "--prerelease"
             }

@@ -62,7 +62,7 @@
   - 아이콘 재생성 스크립트: `$env:QT_QPA_PLATFORM='offscreen'; .venv\Scripts\python.exe scripts\generate_icon.py`
 - **GitHub Actions 자동 릴리즈 (`.github/workflows/release.yml`)**:
   - 태그 푸시(`push.tags: ["*"]`) 또는 `workflow_dispatch`로 실행된다.
-  - `windows-latest` (Python 3.13)에서 `.venv` 구성 → `pytest -v` → `scripts\build.ps1` → `dist\LrcMan-v<version>.exe --smoke-test` → SHA-256 체크섬(`.sha256`) 생성 → Actions Artifact 및 GitHub Release 자동 업로드를 수행한다.
+  - `windows-latest` (Python 3.13)에서 `.venv` 구성 → `pytest -v` → `scripts\build.ps1` → `dist\LrcMan-v<version>.exe --smoke-test` → SHA-256 체크섬(`.sha256`) 생성 → Actions Artifact 및 GitHub Release 자동 업로드(커밋 메시지의 changelog를 본문에 포함)를 수행한다.
   - 새 버전 배포 절차는 아래 **버전 변경 절차**를 따른다.
 - **번들 리소스 경로 처리**:
   - 번역 파일(`locales/`), 아이콘(`icons/lrcman.ico`, `lrcman.png`) 등 정적 리소스는 `lrcman.spec`의 `datas`로 포함한다.
@@ -101,10 +101,12 @@
 4. 전체 테스트를 실행한다.
 5. 리소스·의존성·동적 임포트가 바뀌었다면 `scripts\build.ps1`로 빌드하고 `dist\LrcMan-v<version>.exe --smoke-test`를 확인한다.
 6. 커밋한다. 제목은 `Release v<version>: <요약>`, 본문은 이전 버전 이후의 changelog를 영문 `Added` / `Changed` / `Fixed`로 정리한다.
+   - CI가 태그된 커밋의 changelog를 `scripts/release_notes.py`로 추출해 GitHub Release 본문에 넣는다. `Added:`처럼 콜론으로 끝나는 제목 줄, `- `로 시작하는 항목, 2칸 들여쓴 이어지는 줄 형식을 지킨다.
+   - 결과 미리 보기: `.venv\Scripts\python.exe scripts\release_notes.py build\release-notes.md`
 7. `main`에 푸시한다.
 8. 배포할 때만 주석 태그를 만들어 푸시한다: `git tag -a v<version> -m "Release v<version>"` → `git push origin v<version>`. 태그를 푸시하면 GitHub Release가 공개되므로 사용자가 배포를 요청한 경우에만 수행한다.
    - CI는 태그와 `__version__`의 일치 여부를 검사하지 않으므로, 태그를 만들기 전에 두 값이 같고 태그 대상이 릴리즈 커밋인지 확인한다.
-9. Actions 실행이 성공했는지, GitHub Release에 `LrcMan-v<version>.exe`와 `.sha256`이 올라갔는지 확인한다.
+9. Actions 실행이 성공했는지, GitHub Release에 `LrcMan-v<version>.exe`와 `.sha256`이 올라가고 본문에 changelog가 표시되는지 확인한다.
 
 ---
 
@@ -162,7 +164,8 @@ lrcman/
 ├── lrcman.spec                     # PyInstaller 단일 실행 파일(LrcMan-v<version>.exe) 빌드 스펙
 ├── scripts/
 │   ├── build.ps1                   # PyInstaller 빌드 자동화 스크립트
-│   └── generate_icon.py            # 멀티 해상도 LrcMan 아이콘(.ico/.png) 생성 스크립트
+│   ├── generate_icon.py            # 멀티 해상도 LrcMan 아이콘(.ico/.png) 생성 스크립트
+│   └── release_notes.py            # 릴리즈 커밋 메시지의 changelog를 GitHub Release 본문으로 변환
 ├── src/
 │   └── lrcman/
 │       ├── __init__.py
@@ -204,7 +207,7 @@ lrcman/
 │           └── icons/              # lrcman.ico, lrcman.png
 └── tests/
     ├── conftest.py
-    ├── unit/                       # audio_metadata, i18n, logging, lyrics_apply/editor/parsers/search, providers, settings, styles
+    ├── unit/                       # audio_metadata, i18n, logging, lyrics_apply/editor/parsers/search, providers, release_notes, settings, styles
     └── ui/                         # test_main_window.py, test_editor_dialog.py (pytest-qt)
 ```
 
