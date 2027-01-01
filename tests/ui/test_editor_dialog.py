@@ -11,6 +11,7 @@ import pytest
 from lrcman.core.models import LyricsDocument, LyricsLine, LyricsWord, SyncLevel
 from lrcman.core.settings import AppSettings
 from lrcman.i18n.translator import Translator
+from lrcman.services.lyrics_editor import parse_editable_timestamp
 from lrcman.services.lyrics_search import LyricsSearchService
 from lrcman.services.providers.registry import ProviderRegistry
 from lrcman.ui.editor_dialog import LyricsEditorDialog
@@ -45,6 +46,22 @@ def _sample_doc() -> LyricsDocument:
         plain_text="Hello world\nSecond line",
         source_provider="lrclib",
     )
+
+
+def _sixty_line_doc() -> LyricsDocument:
+    """Return lines that start one second apart, with a second word after 0.5 s."""
+    lines = tuple(
+        LyricsLine(
+            text="one two",
+            start_ms=1000 + i * 1000,
+            words=(
+                LyricsWord(start_ms=1000 + i * 1000, text="one "),
+                LyricsWord(start_ms=1500 + i * 1000, text="two"),
+            ),
+        )
+        for i in range(60)
+    )
+    return LyricsDocument(sync_level=SyncLevel.WORD, lines=lines)
 
 
 def _open_editor(qtbot) -> LyricsEditorDialog:
@@ -316,21 +333,7 @@ def test_line_shortcuts_select_one_line_while_modifiers_are_held(qtbot) -> None:
 
 
 def test_editor_highlights_playback_row_without_changing_selection(qtbot) -> None:
-    lines = tuple(
-        LyricsLine(
-            text="one two",
-            start_ms=1000 + i * 1000,
-            words=(
-                LyricsWord(start_ms=1000 + i * 1000, text="one "),
-                LyricsWord(start_ms=1500 + i * 1000, text="two"),
-            ),
-        )
-        for i in range(60)
-    )
-    dialog = LyricsEditorDialog(
-        Translator(language="en"),
-        LyricsDocument(sync_level=SyncLevel.WORD, lines=lines),
-    )
+    dialog = LyricsEditorDialog(Translator(language="en"), _sixty_line_doc())
     qtbot.addWidget(dialog)
     dialog.show()
     qtbot.waitExposed(dialog)
@@ -387,6 +390,202 @@ def test_editor_highlights_playback_row_without_changing_selection(qtbot) -> Non
     assert not _is_visible(54)
     dialog.follow_checkbox.setChecked(True)
     assert _is_visible(54)
+
+
+def _selected_rows(dialog: LyricsEditorDialog) -> list[int]:
+    return [idx.row() for idx in dialog.lines_table.selectionModel().selectedRows()]
+
+
+def _assert_only_line_selected(dialog: LyricsEditorDialog, row: int) -> None:
+    assert _selected_rows(dialog) == [row]
+    assert dialog.lines_table.currentRow() == row
+    start_ms = dialog.document.lines[row].words[0].start_ms
+    shown = parse_editable_timestamp(dialog.words_table.item(1, 0).text())
+    assert shown == start_ms
+
+
+def test_editor_can_select_the_line_at_the_playback_position(qtbot) -> None:
+    dialog = LyricsEditorDialog(Translator(language="en"), _sixty_line_doc())
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+    table = dialog.lines_table
+    option = dialog.select_playing_checkbox
+
+    # Turning the option on selects the line being played at once.
+    assert option.isChecked() is False
+    table.setCurrentCell(0, 3)
+    dialog.seek_ms(5600)
+    _assert_only_line_selected(dialog, 0)
+    option.setChecked(True)
+    _assert_only_line_selected(dialog, 4)
+    assert dialog._word_highlight.section == 1
+
+    # After that the selection moves with playback and stays in its column.
+    dialog.seek_ms(41_000)
+    _assert_only_line_selected(dialog, 40)
+    assert dialog._word_highlight.section == 0
+    assert table.currentColumn() == 3
+    assert dialog.undo_button.isEnabled() is False
+
+    # A line picked by hand stays selected until the next line is played.
+    table.selectRow(10)
+    dialog.seek_ms(41_500)
+    _assert_only_line_selected(dialog, 10)
+    dialog.seek_ms(42_000)
+    _assert_only_line_selected(dialog, 41)
+
+    # Before the first line there is nothing to select.
+    dialog.seek_ms(0)
+    _assert_only_line_selected(dialog, 41)
+
+    option.setChecked(False)
+    dialog.seek_ms(9000)
+    _assert_only_line_selected(dialog, 41)
+
+
+def test_selecting_the_playing_line_replaces_other_selected_lines(qtbot) -> None:
+    dialog = LyricsEditorDialog(Translator(language="en"), _sixty_line_doc())
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+    table = dialog.lines_table
+    dialog.select_playing_checkbox.setChecked(True)
+    ctrl = Qt.KeyboardModifier.ControlModifier
+
+    def _click(row: int, modifiers: Qt.KeyboardModifier) -> None:
+        center = table.visualItemRect(table.item(row, 3)).center()
+        qtbot.mouseClick(
+            table.viewport(), Qt.MouseButton.LeftButton, modifiers, center
+        )
+
+    _click(0, Qt.KeyboardModifier.NoModifier)
+    _click(1, ctrl)
+    assert _selected_rows(dialog) == [0, 1]
+
+    # A held key must not add the played line to the selection.
+    qtbot.keyPress(table, Qt.Key.Key_Control, ctrl)
+    dialog.seek_ms(3000)
+    _assert_only_line_selected(dialog, 2)
+    qtbot.keyRelease(table, Qt.Key.Key_Control)
+
+    # Shift+click extends the selection from the played line.
+    _click(3, Qt.KeyboardModifier.ShiftModifier)
+    assert sorted(_selected_rows(dialog)) == [2, 3]
+
+    # Ctrl+click deselects a line but leaves it current, with its words shown.
+    dialog.seek_ms(1000)
+    _click(2, Qt.KeyboardModifier.NoModifier)
+    _click(3, ctrl)
+    _click(3, ctrl)
+    assert (_selected_rows(dialog), table.currentRow()) == ([2], 3)
+    dialog.seek_ms(3000)
+    _assert_only_line_selected(dialog, 2)
+
+
+def test_stamping_moves_on_while_the_playing_line_is_selected(qtbot) -> None:
+    dialog = LyricsEditorDialog(Translator(language="en"), _sixty_line_doc())
+    qtbot.addWidget(dialog)
+    dialog.select_playing_checkbox.setChecked(True)
+    dialog.seek_ms(4100)
+    _assert_only_line_selected(dialog, 3)
+
+    # The stamped line 10 becomes the playing one, but line 11 is stamped next.
+    for row in (3, 10):
+        dialog.lines_table.selectRow(row)
+        dialog.stamp_current_time_to_selected_line()
+        assert dialog.document.lines[row].start_ms == 4100
+        assert dialog._line_highlight.section == row
+        _assert_only_line_selected(dialog, row + 1)
+        dialog.seek_ms(4200)
+        _assert_only_line_selected(dialog, row + 1)
+        dialog.seek_ms(4100)
+
+
+def test_selecting_the_playing_line_shows_the_word_being_played(qtbot) -> None:
+    words = tuple(
+        LyricsWord(start_ms=2000 + i * 100, text=f"word{i} ") for i in range(40)
+    )
+    lines = (
+        LyricsLine(text="first", start_ms=1000),
+        LyricsLine(text="".join(w.text for w in words), start_ms=2000, words=words),
+    )
+    dialog = LyricsEditorDialog(
+        Translator(language="en"),
+        LyricsDocument(sync_level=SyncLevel.WORD, lines=lines),
+    )
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+    dialog.select_playing_checkbox.setChecked(True)
+
+    dialog.seek_ms(5900)
+    _assert_only_line_selected(dialog, 1)
+    table = dialog.words_table
+    assert dialog._word_highlight.section == 39
+    rect = table.visualItemRect(table.item(0, 39))
+    assert table.viewport().rect().contains(rect.center())
+
+
+def test_selecting_the_playing_line_is_independent_of_scrolling(qtbot) -> None:
+    dialog = LyricsEditorDialog(Translator(language="en"), _sixty_line_doc())
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+    table = dialog.lines_table
+    table.setColumnWidth(4, 900)
+    vertical, horizontal = table.verticalScrollBar(), table.horizontalScrollBar()
+    qtbot.waitUntil(lambda: horizontal.maximum() > 0)
+    horizontal.setValue(horizontal.maximum())
+    right = horizontal.value()
+    dialog.select_playing_checkbox.setChecked(True)
+
+    dialog.seek_ms(41_000)
+    _assert_only_line_selected(dialog, 40)
+    assert vertical.value() > 0
+    assert horizontal.value() == right
+
+    dialog.follow_checkbox.setChecked(False)
+    before = vertical.value()
+    dialog.seek_ms(3000)
+    _assert_only_line_selected(dialog, 2)
+    assert (vertical.value(), horizontal.value()) == (before, right)
+
+
+@pytest.mark.parametrize("table_name", ["lines_table", "words_table"])
+def test_selecting_the_playing_line_waits_while_typing(qtbot, table_name) -> None:
+    dialog = LyricsEditorDialog(Translator(language="en"), _sixty_line_doc())
+    qtbot.addWidget(dialog)
+    with qtbot.waitActive(dialog):
+        dialog.show()
+        dialog.activateWindow()
+    dialog.seek_ms(3000)
+    dialog.select_playing_checkbox.setChecked(True)
+    _assert_only_line_selected(dialog, 2)
+
+    table = getattr(dialog, table_name)
+    cell = table.item(2, 3) if table is dialog.lines_table else table.item(0, 1)
+    table.setCurrentItem(cell)
+    table.editItem(cell)
+    editor = table.viewport().findChild(QLineEdit)
+    assert editor is not None
+    editor.setFocus()
+    qtbot.waitUntil(editor.hasFocus)
+    editor.setText("typing")
+
+    dialog.seek_ms(4000)
+    dialog.select_playing_checkbox.setChecked(False)
+    dialog.select_playing_checkbox.setChecked(True)
+    assert editor.hasFocus()
+    assert editor.text() == "typing"
+    assert dialog.lines_table.currentRow() == 2
+
+    # The text goes to the line it was typed for, and following goes on after it.
+    qtbot.keyClick(editor, Qt.Key.Key_Return)
+    qtbot.waitUntil(lambda: "typing" in dialog.document.lines[2].text)
+    assert dialog.lines_table.currentRow() == 2
+    dialog.seek_ms(5000)
+    assert _selected_rows(dialog) == [4]
 
 
 def test_editor_words_are_laid_out_horizontally(qtbot) -> None:
