@@ -24,7 +24,6 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSplitter,
-    QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
@@ -46,6 +45,7 @@ from lrcman.services.lyrics_search import (
     SearchResponse,
 )
 from lrcman.ui.lyrics_preview import LyricsPlayerWidget
+from lrcman.ui.row_table import RowTable
 from lrcman.ui.styles import apply_window_titlebar_theme
 from lrcman.ui.workers import FetchCandidateWorker, SearchWorker
 
@@ -412,7 +412,7 @@ class LyricsSearchDialog(QDialog):
         splitter = QSplitter(Qt.Orientation.Horizontal, self)
         splitter.setChildrenCollapsible(False)
 
-        self.candidates_table = QTableWidget(0, 5, self)
+        self.candidates_table = RowTable(0, 5, self)
         self.candidates_table.setObjectName("borderedTable")
         self.candidates_table.setShowGrid(False)
         self.candidates_table.setSelectionBehavior(
@@ -433,9 +433,7 @@ class LyricsSearchDialog(QDialog):
         cand_header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         cand_header.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
         cand_header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
-        self.candidates_table.itemSelectionChanged.connect(
-            self._on_candidate_selected
-        )
+        self.candidates_table.current_row_changed.connect(self._on_candidate_selected)
         self.candidates_table.cellDoubleClicked.connect(
             lambda _row, _col: self.load_selected_lyrics()
         )

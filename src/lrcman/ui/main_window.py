@@ -44,7 +44,6 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSplitter,
     QStatusBar,
-    QTableWidget,
     QTableWidgetItem,
     QTabWidget,
     QToolButton,
@@ -96,6 +95,7 @@ from lrcman.ui.editor_dialog import LyricsEditorDialog
 from lrcman.ui.icons import make_mono_icon
 from lrcman.ui.log_dialog import DebugLogDialog
 from lrcman.ui.lyrics_preview import LyricsPlayerWidget
+from lrcman.ui.row_table import RowTable
 from lrcman.ui.search_dialog import (
     LyricsSearchDialog,
     StructuredQueryState,
@@ -1006,7 +1006,7 @@ class MainWindow(QMainWindow):
         tracks_header_layout.addWidget(self._tracks_summary_label)
         tracks_layout.addWidget(tracks_header_bar)
 
-        self.tracks_table = QTableWidget(0, 5, tracks_pane)
+        self.tracks_table = RowTable(0, 5, tracks_pane)
         self.tracks_table.setShowGrid(False)
         self.tracks_table.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows
@@ -1041,7 +1041,9 @@ class MainWindow(QMainWindow):
             fm.horizontalAdvance("Status") + 28,
         )
         self.tracks_table.setColumnWidth(4, status_col_width)
-        self.tracks_table.itemSelectionChanged.connect(self._on_track_selected)
+        self.tracks_table.current_row_changed.connect(self._on_track_selected)
+        # Clearing the selection does not change the current row.
+        self.tracks_table.itemSelectionChanged.connect(self._update_action_states)
         self.tracks_table.cellDoubleClicked.connect(self._on_track_double_clicked)
         tracks_layout.addWidget(self.tracks_table, stretch=1)
         splitter.addWidget(tracks_pane)

@@ -6,7 +6,7 @@ from pathlib import Path
 import threading
 
 import pytest
-from PySide6.QtCore import QThreadPool
+from PySide6.QtCore import Qt, QThreadPool
 from PySide6.QtWidgets import QPlainTextEdit
 
 from lrcman import __version__
@@ -21,11 +21,21 @@ from lrcman.core.models import (
 from lrcman.core.settings import AppSettings
 from lrcman.i18n.translator import Translator
 from lrcman.services.audio_metadata import read_audio_metadata
-from lrcman.services.lyrics_search import LyricsSearchService
+from lrcman.services.lyrics_search import LyricsSearchService, SearchResponse
 from lrcman.services.providers.base import LyricsProvider, ProviderCapability
 from lrcman.services.providers.registry import ProviderRegistry
 from lrcman.ui.main_window import MainWindow
-from lrcman.ui.search_dialog import format_duration_input, parse_duration_input
+from lrcman.ui.search_dialog import (
+    LyricsSearchDialog,
+    format_duration_input,
+    parse_duration_input,
+)
+from tests.ui.test_row_table import (
+    click_row,
+    drag_rows,
+    press_key,
+    selected_rows,
+)
 from tests.unit.test_audio_metadata import _create_flac, _create_mp3
 
 
@@ -618,6 +628,103 @@ def test_apply_overwrite_warning_for_embedded_and_sidecar_and_cancel(
     )
     assert window.apply_current_lyrics() is True
     assert unexpected_calls == []
+
+
+@pytest.mark.parametrize(
+    ("gestures", "row"),
+    [
+        ([press_key(Qt.Key.Key_Down, Qt.KeyboardModifier.ControlModifier)], 1),
+        ([drag_rows(0, 3)], 3),
+        (
+            [
+                click_row(3, Qt.KeyboardModifier.ShiftModifier),
+                click_row(1, button=Qt.MouseButton.RightButton),
+            ],
+            1,
+        ),
+        ([click_row(2, Qt.KeyboardModifier.ControlModifier)] * 2, 0),
+    ],
+    ids=["ctrl_down", "drag", "right_click_in_range", "ctrl_click_off"],
+)
+def test_shown_lyrics_are_applied_to_the_highlighted_track(
+    qtbot, tmp_path: Path, gestures, row: int
+) -> None:
+    window = MainWindow(
+        Translator(language="en"),
+        search_service=LyricsSearchService(ProviderRegistry([_RecordingProvider()])),
+        settings=AppSettings(language="en"),
+        settings_path=tmp_path / "settings.json",
+        confirm_on_close=False,
+    )
+    qtbot.addWidget(window)
+    tracks = [tmp_path / f"track{i}.flac" for i in range(4)]
+    for path in tracks:
+        _create_flac(path)
+    window.add_paths(tracks)
+    table = window.tracks_table
+    for i in range(4):
+        lyrics_path = tmp_path / f"lyrics{i}.txt"
+        lyrics_path.write_text(f"[00:01.00]Lyrics {i}", encoding="utf-8")
+        table.selectRow(i)
+        assert window.load_lyrics_from_file(lyrics_path) is True
+    window.sidecar_checkbox.setChecked(True)
+    window.embed_checkbox.setChecked(False)
+    window.show()
+    qtbot.waitExposed(window)
+
+    table.selectRow(0)
+    for gesture in gestures:
+        gesture(table)
+    # Qt remembers the modifiers of the last key event, also in later tests.
+    qtbot.keyRelease(table, Qt.Key.Key_Control)
+
+    assert row in selected_rows(table)
+    assert f"Lyrics {row}" in window.lrc_text.toPlainText()
+    assert window.apply_current_lyrics() is True
+    written = list(tmp_path.glob("*.lrc"))
+    assert [path.name for path in written] == [f"track{row}.lrc"]
+    assert f"Lyrics {row}" in written[0].read_text(encoding="utf-8")
+
+
+def test_sliding_to_another_search_result_loads_the_highlighted_one(qtbot) -> None:
+    documents = [
+        LyricsDocument(
+            sync_level=SyncLevel.LINE,
+            lines=(LyricsLine(text=f"Lyrics {i}", start_ms=1000),),
+        )
+        for i in range(3)
+    ]
+    candidates = tuple(
+        LyricsCandidate(
+            provider_id="lrclib",
+            candidate_id=str(i),
+            title=f"Result {i}",
+            artist="Artist",
+            sync_level=SyncLevel.LINE,
+            document=document,
+        )
+        for i, document in enumerate(documents)
+    )
+    dialog = LyricsSearchDialog(
+        Translator(language="en"),
+        LyricsSearchService(ProviderRegistry([_RecordingProvider()])),
+        AppSettings(language="en"),
+        enabled_providers_fn=lambda: ["lrclib"],
+        save_settings_fn=lambda: None,
+        cached_response=SearchResponse(candidates=candidates, errors=()),
+    )
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+    assert dialog.selected_candidate is candidates[0]
+
+    # The mouse moves on to the next result before the button is released.
+    drag_rows(0, 1)(dialog.candidates_table)
+    assert selected_rows(dialog.candidates_table) == [1]
+    assert "Lyrics 1" in dialog.lyrics_player.lyrics_view.plain_preview_text()
+    with qtbot.waitSignal(dialog.lyrics_loaded) as loaded:
+        dialog.load_selected_lyrics()
+    assert loaded.args[1:] == [candidates[1], documents[1]]
 
 
 def test_search_dialog_return_key_preserves_edited_query_without_resetting(
