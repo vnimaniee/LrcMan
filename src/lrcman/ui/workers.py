@@ -1,4 +1,4 @@
-"""Background Qt thread-pool workers keeping the GUI responsive during network I/O."""
+"""Background Qt thread-pool workers keeping the GUI responsive during long jobs."""
 
 from __future__ import annotations
 
@@ -15,6 +15,13 @@ from lrcman.core.models import (
     SyncLevel,
     TrackQuery,
 )
+from lrcman.services.alignment.base import (
+    AlignmentCancelled,
+    AlignmentEngine,
+    AlignmentError,
+    AlignmentTask,
+)
+from lrcman.services.alignment.word_sync import WordSyncService
 from lrcman.services.lyrics_search import (
     DEFAULT_FALLBACK_TIERS,
     LyricsSearchService,
@@ -154,3 +161,60 @@ class FetchCandidateWorker(QRunnable):
                 self._candidate.candidate_id,
             )
             self.signals.failed.emit(self._request_id, self._candidate, str(exc))
+
+
+class _WordSyncSignals(QObject):
+    # stage, done, total; objects because byte counts can exceed 32 bits
+    progress = Signal(str, object, object)
+    finished = Signal(object)  # WordSyncResult
+    failed = Signal(str, str)  # translation key, detail
+    cancelled = Signal()
+
+
+class WordSyncWorker(QRunnable):
+    """Aligns the words of a lyrics document to its audio off the UI thread."""
+
+    def __init__(
+        self,
+        service: WordSyncService,
+        engine: AlignmentEngine,
+        document: LyricsDocument,
+        audio_path: Path,
+        rows: Sequence[int],
+    ) -> None:
+        super().__init__()
+        self._service = service
+        self._engine = engine
+        self._document = document
+        self._audio_path = audio_path
+        self._rows = list(rows)
+        self.signals = _WordSyncSignals()
+        self._task = AlignmentTask(self.signals.progress.emit)
+
+    @property
+    def cancelled(self) -> bool:
+        """Return True once cancel() was called."""
+        return self._task.cancelled
+
+    def cancel(self) -> None:
+        """Ask the job to stop; one of the closing signals still follows."""
+        self._task.cancel()
+
+    def run(self) -> None:
+        try:
+            result = self._service.sync(
+                self._engine, self._document, self._audio_path, self._rows, self._task
+            )
+        except AlignmentCancelled:
+            logger.info("Word sync of %s was cancelled", self._audio_path)
+            self.signals.cancelled.emit()
+        except AlignmentError as exc:
+            logger.warning("Word sync of %s failed: %s", self._audio_path, exc)
+            self.signals.failed.emit(exc.key, exc.detail)
+        except Exception as exc:
+            logger.exception("WordSyncWorker failed (track=%s)", self._audio_path)
+            self.signals.failed.emit(
+                "word_sync.error.unexpected", str(exc) or type(exc).__name__
+            )
+        else:
+            self.signals.finished.emit(result)

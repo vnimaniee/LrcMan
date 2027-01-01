@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import logging
 from pathlib import Path
 import sys
 
@@ -14,6 +15,7 @@ from lrcman import __version__
 from lrcman.core.logging_config import configure_logging, shutdown_logging
 from lrcman.core.settings import AppSettings
 from lrcman.i18n.translator import Translator, detect_system_language
+from lrcman.services.alignment.registry import create_default_engine_registry
 from lrcman.ui.main_window import MainWindow, load_app_icon
 from lrcman.ui.styles import (
     apply_app_theme,
@@ -33,6 +35,17 @@ def _configure_windows_app_id() -> None:
         pass
 
 
+def _word_sync_engines_work() -> bool:
+    """Return True if the inference libraries were packaged completely."""
+    try:
+        for engine in create_default_engine_registry().list_engines():
+            engine.check_runtime()
+    except Exception:
+        logging.getLogger("lrcman").exception("A word sync engine cannot run")
+        return False
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     """Start the LrcMan GUI application."""
     raw_args = sys.argv[1:] if argv is None else argv
@@ -40,7 +53,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--smoke-test",
         action="store_true",
-        help="Open the main window briefly and exit cleanly for build verification.",
+        help="Open the main window briefly, check bundled libraries, and exit.",
     )
     parser.add_argument(
         "--debug",
@@ -89,7 +102,10 @@ def main(argv: list[str] | None = None) -> int:
         if known.smoke_test:
             QTimer.singleShot(200, app.quit)
 
-        return app.exec()
+        exit_code = app.exec()
+        if known.smoke_test and not _word_sync_engines_work():
+            exit_code = 1
+        return exit_code
     finally:
         shutdown_logging()
 

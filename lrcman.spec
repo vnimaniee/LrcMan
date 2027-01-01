@@ -1,9 +1,15 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller specification for building LrcMan as a single-file GUI executable."""
 
+import importlib.util
 import os
 from pathlib import Path
 import re
+
+from PyInstaller.utils.hooks import copy_metadata
+
+# Importing openvino during the analysis must not report usage to its vendor.
+os.environ["OPENVINO_TELEMETRY_OPTOUT"] = "1"
 
 
 def _resolve_app_version() -> str:
@@ -23,14 +29,33 @@ def _resolve_app_version() -> str:
 APP_VERSION = _resolve_app_version()
 EXE_NAME = f"LrcMan-v{APP_VERSION}"
 
+# OpenVINO loads these by file name, so the analysis cannot find them. It ships
+# many more, but word sync only reads OpenVINO models and runs them on the CPU.
+OPENVINO_LIBS = Path(importlib.util.find_spec("openvino").origin).parent / "libs"
+OPENVINO_BINARIES = [
+    (str(OPENVINO_LIBS / name), "openvino/libs")
+    for name in (
+        "openvino.dll",
+        "openvino_ir_frontend.dll",
+        "openvino_intel_cpu_plugin.dll",
+        "tbb12.dll",
+        "tbbbind_2_5.dll",
+        "tbbmalloc.dll",
+    )
+]
+
 a = Analysis(
     ["src/lrcman/__main__.py"],
     pathex=["src"],
-    binaries=[],
+    binaries=OPENVINO_BINARIES,
     datas=[
         ("src/lrcman/resources", "lrcman/resources"),
+        ("THIRD_PARTY_NOTICES.md", "."),
+        # License texts of the inference libraries.
+        *copy_metadata("openvino"),
+        *copy_metadata("numpy"),
     ],
-    hiddenimports=[],
+    hiddenimports=["openvino._pyopenvino"],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -59,6 +84,10 @@ a = Analysis(
         "PySide6.QtHelp",
         "PySide6.QtSql",
         "PySide6.QtTest",
+        # Exclude parts of OpenVINO that convert models or report usage.
+        "openvino.tools",
+        "openvino.torch",
+        "openvino_telemetry",
         # Exclude test tooling.
         "pytest",
         "pytestqt",

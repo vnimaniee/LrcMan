@@ -20,6 +20,7 @@ def test_settings_save_and_reload(tmp_path: Path) -> None:
         preview_word_wrap=True,
         use_free_query=True,
         debug_logging=True,
+        word_sync_engine="other",
         enabled_providers=["lrclib", "netease"],
         last_open_dir="C:/Music",
     )
@@ -39,6 +40,7 @@ def test_settings_corrupt_or_missing_returns_defaults(tmp_path: Path) -> None:
     assert missing.preview_word_wrap is False
     assert missing.use_free_query is False
     assert missing.debug_logging is False
+    assert missing.word_sync_engine == "vocalrc"
 
     corrupt = tmp_path / "corrupt.json"
     corrupt.write_text("{not valid json", encoding="utf-8")

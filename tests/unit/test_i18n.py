@@ -2,8 +2,14 @@
 
 import json
 from pathlib import Path
+from string import Formatter
 
-from lrcman.i18n.translator import Translator, detect_system_language
+from lrcman.core.paths import get_resource_path
+from lrcman.i18n.translator import (
+    SUPPORTED_LANGUAGES,
+    Translator,
+    detect_system_language,
+)
 
 
 def test_detect_system_language_supported_and_fallback() -> None:
@@ -41,3 +47,15 @@ def test_translator_unsupported_language_falls_back_to_english(tmp_path: Path) -
     translator = Translator(language="fr_FR", locales_dir=tmp_path)
     assert translator.language == "en"
     assert translator.t("app.title") == "lrcman"
+
+
+def test_catalogs_have_the_same_keys_and_placeholders() -> None:
+    catalogs = [
+        json.loads(get_resource_path("locales", f"{lang}.json").read_text("utf-8"))
+        for lang in SUPPORTED_LANGUAGES
+    ]
+    for catalog in catalogs[1:]:
+        assert catalog.keys() == catalogs[0].keys()
+        for key, text in catalog.items():
+            fields = {name for _, name, _, _ in Formatter().parse(catalogs[0][key]) if name}
+            assert {name for _, name, _, _ in Formatter().parse(text) if name} == fields, key

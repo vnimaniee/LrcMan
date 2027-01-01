@@ -73,6 +73,7 @@ from lrcman.core.settings import (
     normalize_accent_preference,
 )
 from lrcman.i18n.translator import Translator, detect_system_language
+from lrcman.services.alignment.word_sync import WordSyncService
 from lrcman.services.audio_metadata import (
     AudioMetadataError,
     read_audio_metadata,
@@ -150,6 +151,7 @@ class MainWindow(QMainWindow):
         translator: Translator,
         *,
         search_service: LyricsSearchService | None = None,
+        word_sync_service: WordSyncService | None = None,
         settings: AppSettings | None = None,
         settings_path: Path | None = None,
         debug_logging_active: bool | None = None,
@@ -163,6 +165,9 @@ class MainWindow(QMainWindow):
             search_service
             if search_service is not None
             else create_default_lyrics_service()
+        )
+        self._word_sync_service = (
+            word_sync_service if word_sync_service is not None else WordSyncService()
         )
         self._settings = settings if settings is not None else AppSettings()
         self._settings_path = settings_path
@@ -414,6 +419,9 @@ class MainWindow(QMainWindow):
             artist=artist,
             album=album,
             theme_mode=self._active_theme,
+            word_sync=self._word_sync_service,
+            settings=self._settings,
+            save_settings_fn=self._save_settings,
             parent=self,
         )
         dialog.lyrics_saved.connect(self._on_editor_lyrics_saved)

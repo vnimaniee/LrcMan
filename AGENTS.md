@@ -15,7 +15,7 @@
      - 트랙 더블클릭 시 열리는 별도 **가사 탐색 창**(`LyricsSearchDialog`)에서 구조화 쿼리(아티스트/제목/앨범/트랙 길이/ISRC) 또는 자유 검색 쿼리로 다중 소스 탐색
      - 탐색 없이 트랙의 **기존 임베디드/사이드카 가사 불러오기** 또는 **로컬 가사 파일 불러오기**(`.ttml`/`.elrc`/`.lrc`/`.txt`)
   3. **실시간 오디오 재생 연동 싱크 미리보기**(`LyricsPlayerWidget`: 메인 창 및 탐색 창 모두 지원, 단어 단위 카라오케 하이라이트, 줄/단어 클릭 시크, 가사 영역 포커스 시 `Space` 재생/일시정지, `LRC`/`ELRC`/`TTML`/`기존 가사` 탭, 자동 줄바꿈 토글)
-  4. 별도 **가사 편집 창**(`LyricsEditorDialog`): 시각적 편집(전체 싱크 이동, 줄/단어 타임스탬프·텍스트 편집, 현재 재생 시각 찍기, 재생 위치의 줄/단어 강조 및 자동 스크롤(선택은 변경하지 않음), 단어 자동 분할, 번역/발음 일괄 삭제, Undo/Redo) 및 고급 소스 텍스트 편집(`TTML`/`ELRC`/`LRC`, TTML `<span>` 줄바꿈 제거)
+  4. 별도 **가사 편집 창**(`LyricsEditorDialog`): 시각적 편집(전체 싱크 이동, 줄/단어 타임스탬프·텍스트 편집, 현재 재생 시각 찍기, 재생 위치의 줄/단어 강조 및 자동 스크롤(선택은 변경하지 않음), 단어 자동 분할, 음악을 분석하는 **단어 싱크 자동 맞춤**(줄 단위 → 단어 단위, 한국어/영어), 번역/발음 일괄 삭제, Undo/Redo) 및 고급 소스 텍스트 편집(`TTML`/`ELRC`/`LRC`, TTML `<span>` 줄바꿈 제거)
   5. 음악 파일에 가사 적용: 사이드카 파일(`.ttml`/`.elrc`/`.lrc`) 저장 및/또는 오디오 태그 임베딩(기존 가사/파일 존재 시 덮어쓰기 확인 경고 표시)
 
 ---
@@ -28,7 +28,8 @@
   - 패키지 설치 (Windows): `.venv\Scripts\python.exe -m pip install <package>`
   - editable 재설치 (오프라인 가능): `.venv\Scripts\python.exe -m pip install --no-build-isolation --no-deps -e .`
 - **의존성 관리**: 런타임 의존성과 개발/테스트/빌드 의존성을 분리하여 관리한다.
-  - `requirements.txt`: 런타임 의존성 (`PySide6==6.12.1`, `mutagen==1.48.1`, `httpx==0.29.0`, `PyYAML==6.0.5`)
+  - `requirements.txt`: 런타임 의존성 (`PySide6==6.12.1`, `mutagen==1.48.1`, `httpx==0.29.0`, `PyYAML==6.0.5`, `numpy==2.5.5`, `openvino==2026.5.1`)
+    - `numpy`는 `openvino`가 요구하는 범위(`<2.6`) 안에서만 올린다. Python 3.11에는 `numpy 2.5`가 없어 환경 마커로 `2.4.6`을 지정한다.
   - `requirements-dev.txt`: 개발·테스트·빌드 전용 의존성 (`-r requirements.txt` 포함, `pytest==9.2.0`, `pytest-qt==4.5.0`, `pyinstaller==6.22.3`)
   - 패키지를 추가·업그레이드·제거할 때는 역할에 맞는 파일(`requirements.txt` 또는 `requirements-dev.txt`)을 반드시 함께 갱신한다.
 - **호환성 주의**: `.venv`의 Python 버전(현재 기준 Python 3.15.3)에서 사용하는 라이브러리와 `PyInstaller`가 정상 동작하는지 설치 시 확인한다.
@@ -67,11 +68,13 @@
 - **번들 리소스 경로 처리**:
   - 번역 파일(`locales/`), 아이콘(`icons/lrcman.ico`, `lrcman.png`) 등 정적 리소스는 `lrcman.spec`의 `datas`로 포함한다.
   - 코드에서 리소스 파일에 접근할 때는 개발 환경과 PyInstaller 번들 환경(`sys._MEIPASS`) 모두에서 동작하는 `src/lrcman/core/paths.py`의 `get_resource_path()`를 사용한다.
-  - 사용자 설정(`settings.json`)과 디버그 로그(`logs/lrcman.log`)처럼 쓰기가 필요한 데이터는 OS 표준 사용자 설정 디렉토리(`%APPDATA%\lrcman\`)에 저장하며, 로그 경로 쓰기 불가 시 OS 임시 디렉토리로 자동 fallback한다.
+  - 사용자 설정(`settings.json`), 디버그 로그(`logs/lrcman.log`), 내려받은 단어 싱크 모델(`models/<engine_id>/`)처럼 쓰기가 필요한 데이터는 OS 표준 사용자 설정 디렉토리(`%APPDATA%\lrcman\`)에 저장하며, 로그 경로 쓰기 불가 시 OS 임시 디렉토리로 자동 fallback한다.
 - **빌드 검증**:
   - 빌드는 `.venv` 환경에서 실행하며, 산출물(`dist/`, `build/`)은 `.gitignore`에 포함하여 버전 관리에서 제외한다.
   - `PySide6` 번들링 시 사용하지 않는 대형 모듈(`PySide6.QtWebEngine*`, `PySide6.QtPdf*`, `PySide6.Qt3D*`, `PySide6.QtQuick*`, `PySide6.QtQml` 등)은 `lrcman.spec`의 `excludes`로 제외한다. (`PySide6.QtMultimedia`는 오디오 재생에 필요하므로 유지한다.)
-  - 새 패키지나 리소스를 추가한 뒤에는 단일 실행 파일 빌드 및 `--smoke-test` 실행으로 누락된 모듈이나 리소스 경로 오류가 없는지 검증한다.
+  - `openvino`는 DLL을 파일명으로 직접 불러와 PyInstaller가 찾지 못하므로 필요한 것만 `lrcman.spec`의 `OPENVINO_BINARIES`에 적는다. GPU/NPU 플러그인 등 나머지는 약 200 MB이므로 넣지 않는다.
+  - 새 패키지나 리소스를 추가한 뒤에는 단일 실행 파일 빌드 및 `--smoke-test` 실행으로 누락된 모듈이나 리소스 경로 오류가 없는지 검증한다. `--smoke-test`는 등록된 모든 단어 싱크 엔진의 `check_runtime()`도 실행하며, 실패하면 종료 코드 1을 반환한다.
+  - 서드파티 코드를 옮겨 오거나 새 라이브러리·모델을 쓰면 `THIRD_PARTY_NOTICES.md`(실행 파일에도 포함됨)를 갱신한다.
 
 ### 버전 변경 절차
 
@@ -146,6 +149,16 @@
   - **적용 방식** (사이드카 저장 및/또는 태그 임베딩 선택 가능, 기존 대상 존재 시 덮어쓰기 확인 경고):
     - **사이드카 파일 (UTF-8)**: `.ttml`, `.elrc`, `.lrc` (`auto`는 `WORD` → `.elrc`, 그 외 `.lrc`)
     - **오디오 태그 임베딩 (`mutagen`)**: `MP3`(`USLT` + `SYLT`), `FLAC`/`OGG`/`Opus`(`LYRICS`), `M4A`(`\xa9lyr`)
+- [x] **단어 싱크 자동 맞춤 (`services/alignment/`, `word_sync_dialog.py`)**: 가사를 이미 알고 있으므로 음성 인식이 아니라 강제 정렬(forced alignment)로 단어 시간을 찾는다.
+  - **현재 범위**: 편집 창에서 줄 단위 가사를 단어 단위로 변환, 한국어/영어, CPU 추론만 지원한다. 일반 텍스트 가사, 일괄 처리, 내장 GPU, 일본어는 아직 지원하지 않는다.
+  - **교체 가능한 엔진**: `AlignmentEngine`을 구현해 `create_default_engine_registry()`에 등록하고 번역 키(`display_name_key`)를 추가하면 다운로드, 편집 창, 설정은 수정 없이 동작한다. 먼저 등록한 엔진이 기본값이며, 사용자의 선택은 `settings.json`의 `word_sync_engine`에 저장한다. CTC 계열 모델은 `CtcModel`을 상속해 `score()`와 `tokens()`만 구현하면 된다.
+  - **기본 엔진 VocaLRC (`vocalrc`)**: Whisper large-v3-turbo 인코더(OpenVINO int8) + VocaLRC align v1 헤드(`numpy`로 계산). PyTorch/ONNX Runtime은 사용하지 않는다.
+  - **모델 파일은 실행 파일에 넣지 않는다**: 처음 사용할 때 원본 저장소에서 내려받아 `%APPDATA%\lrcman\models\<engine_id>\`에 저장한다(`model_store.py`: 이어받기, SHA-256 검증, 삭제). URL은 브랜치가 아닌 커밋에 고정하고 크기와 체크섬을 함께 적는다.
+  - **지연 로딩**: `numpy`와 `openvino`는 정렬을 실행할 때만 임포트한다. 앱 시작 경로(`base`, `registry`, `vocalrc`, `phonemes`, `model_store`, `word_sync`)에서 임포트하지 않는다(테스트로 확인).
+  - **OpenVINO 사용 통계 차단**: `import openvino`만 해도 Google Analytics로 사용 정보가 전송되므로 반드시 `openvino_runtime.create_core()`를 통해 사용하고, 스크립트에서 직접 임포트할 때는 먼저 `OPENVINO_TELEMETRY_OPTOUT=1`을 설정한다.
+  - **줄 시간 처리**: 줄 시간은 느슨한 힌트로만 쓴다(구간을 벗어날 때의 감점에 상한을 둠). 다른 버전의 음원처럼 가사가 밀려 있으면 주변 줄의 중앙값으로 어긋난 정도를 추정해 다시 정렬한다.
+  - **신뢰도 기준**: 모델별 `unsung_below`보다 낮은 줄(작사/작곡 표기 등)은 그대로 두고, `doubtful_below`보다 낮은 줄은 편집 창에서 색과 안내로 표시한다.
+  - **테스트**: 모델과 네트워크 없이 `tests/alignment_fakes.py`의 가짜 엔진으로 실행한다.
 - [x] **디버그 로깅 (`logging_config.py`, `log_dialog.py`)**:
   - GUI `디버그` 메뉴(`디버그 로깅 사용` 토글, `디버그 로그 보기...`, `로그 폴더 열기...`) 및 CLI(`--debug`, `--log-file`) 모두 지원.
   - UTF-8 롤링 파일(`lrcman.log`, 2MB x 3 백업) + 콘솔 stderr(연결 시) 기록, 설정 파일(`debug_logging`)에 상태 영속 저장.
@@ -158,6 +171,7 @@ lrcman/
 │       └── release.yml             # 태그 푸시 시 테스트·PyInstaller 빌드·GitHub Release 자동화
 ├── AGENTS.md
 ├── README.md                       # 영문 프로젝트 소개, 실행·테스트·빌드 가이드
+├── THIRD_PARTY_NOTICES.md          # 단어 싱크 자동 맞춤에 쓰인 서드파티 코드·라이브러리·모델의 라이선스
 ├── pyproject.toml                  # 패키지 메타데이터(editable, dynamic version) 및 pytest/pytest-qt 설정
 ├── requirements.txt                # 런타임 의존성
 ├── requirements-dev.txt            # 개발·테스트·빌드 의존성
@@ -183,6 +197,17 @@ lrcman/
 │       │   ├── lyrics_editor.py    # 문서 편집 연산(오프셋, 단어 분할, 번역/발음 삭제, round-trip)
 │       │   ├── lyrics_parsers.py   # LRC/ELRC/YAML/TTML/YRC/QRC/RichSync/Plain 파서
 │       │   ├── lyrics_search.py    # 다중 프로바이더 병렬 탐색 및 스마트 단계적 fallback
+│       │   ├── alignment/          # 단어 싱크 자동 맞춤
+│       │   │   ├── base.py         # AlignmentEngine/AlignmentModel 인터페이스, 진행·취소, 예외
+│       │   │   ├── registry.py     # 엔진 레지스트리 (첫 번째 엔진이 기본값)
+│       │   │   ├── word_sync.py    # 문서 단위 정렬 서비스 (밀린 줄 시간 보정, 신뢰도 판정)
+│       │   │   ├── model_store.py  # 모델 다운로드(이어받기, SHA-256 검증)·삭제
+│       │   │   ├── audio.py        # Qt 오디오 디코딩 및 16 kHz 모노 리샘플링
+│       │   │   ├── ctc.py          # CTC 강제 정렬 (Viterbi)
+│       │   │   ├── phonemes.py     # 한국어/영어 발음 변환
+│       │   │   ├── openvino_runtime.py  # 사용 통계를 끈 OpenVINO 접근 및 동작 확인
+│       │   │   ├── vocalrc.py      # VocaLRC 엔진 선언 (다운로드 파일 목록)
+│       │   │   └── vocalrc_model.py     # VocaLRC 추론 (인코더 + numpy CTC 헤드)
 │       │   └── providers/
 │       │       ├── base.py         # LyricsProvider 추상 인터페이스 및 예외 계층
 │       │       ├── registry.py     # 동적 프로바이더 레지스트리
@@ -197,18 +222,20 @@ lrcman/
 │       │   ├── main_window.py      # Minimal Workspace 메인 윈도우 (좌측 아이콘 레일, 2패널, 테마 전환)
 │       │   ├── search_dialog.py    # 별도 가사 탐색 창 (구조화/자유 쿼리 + 재생 미리보기)
 │       │   ├── editor_dialog.py    # 별도 가사 편집 창 (시각적 편집 + 고급 소스 텍스트 편집)
+│       │   ├── word_sync_dialog.py # 단어 싱크 자동 맞춤 창 (대상 줄·모델 선택, 진행 표시)
 │       │   ├── lyrics_preview.py   # 플레이어 스타일 싱크 렌더러(SyncedLyricsView, LyricsPlayerWidget)
 │       │   ├── log_dialog.py       # 모델리스 디버그 로그 뷰어 창
 │       │   ├── icons.py            # HiDPI QPainter 모노크롬 벡터 아이콘 생성기
-│       │   ├── workers.py          # Qt 스레드풀 비동기 워커 (Search/Batch/Fetch)
+│       │   ├── workers.py          # Qt 스레드풀 비동기 워커 (Search/Batch/Fetch/WordSync)
 │       │   └── styles.py           # 라이트/다크/자동 Minimal Workspace 테마 토큰 및 동적 QSS 생성기
 │       └── resources/
 │           ├── locales/            # en.json, ko.json
 │           └── icons/              # lrcman.ico, lrcman.png
 └── tests/
     ├── conftest.py
-    ├── unit/                       # audio_metadata, i18n, logging, lyrics_apply/editor/parsers/search, providers, release_notes, settings, styles
-    └── ui/                         # test_main_window.py, test_editor_dialog.py (pytest-qt)
+    ├── alignment_fakes.py          # 모델 없이 동작하는 테스트용 정렬 엔진
+    ├── unit/                       # alignment_models, audio_metadata, i18n, logging, lyrics_apply/editor/parsers/search, model_store, providers, release_notes, settings, styles, word_sync
+    └── ui/                         # test_main_window.py, test_editor_dialog.py, test_word_sync_dialog.py (pytest-qt)
 ```
 
 ---

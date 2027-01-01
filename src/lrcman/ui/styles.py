@@ -359,6 +359,7 @@ def build_qt_palette(mode: str) -> QPalette:
     pal.setColor(QPalette.ColorRole.Highlight, QColor(p.selection_bg))
     pal.setColor(QPalette.ColorRole.HighlightedText, QColor(p.selection_text))
     pal.setColor(QPalette.ColorRole.PlaceholderText, QColor(p.text_faint))
+    pal.setColor(QPalette.ColorRole.Link, QColor(p.accent))
     pal.setColor(
         QPalette.ColorGroup.Disabled,
         QPalette.ColorRole.Text,
@@ -880,14 +881,32 @@ QPlainTextEdit#borderedEditor {{
     border-radius: 6px;
 }}
 
-/* Checkboxes */
-QCheckBox {{
+/* Checkboxes & Radio Buttons */
+QCheckBox, QRadioButton {{
     spacing: 6px;
     color: {p.text};
 }}
 
-QCheckBox:disabled {{
+QCheckBox:disabled, QRadioButton:disabled {{
     color: {p.text_faint};
+}}
+
+QRadioButton::indicator {{
+    width: 12px;
+    height: 12px;
+    border: 1px solid {p.text_faint};
+    border-radius: 7px;
+    background-color: {p.input_bg};
+}}
+
+QRadioButton::indicator:checked {{
+    width: 6px;
+    height: 6px;
+    border: 4px solid {p.accent};
+}}
+
+QRadioButton::indicator:disabled {{
+    border-color: {p.border_strong};
 }}
 
 /* Buttons */
@@ -1028,12 +1047,20 @@ QProgressBar::chunk {{
     border-radius: 3px;
 }}
 
-/* Warning Banner */
+/* Banners */
 QLabel#warningBanner {{
     background-color: {p.warning_bg};
     border: 1px solid {p.warning_border};
     border-radius: 5px;
     color: {p.warning_text};
+    padding: 6px 10px;
+}}
+
+QLabel#infoBanner {{
+    background-color: {p.accent_soft};
+    border: 1px solid {p.accent_soft};
+    border-radius: 5px;
+    color: {p.text};
     padding: 6px 10px;
 }}
 

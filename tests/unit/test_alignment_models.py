@@ -1,0 +1,221 @@
+"""Unit tests for pronunciation, CTC alignment, and the VocaLRC model's numerics."""
+
+from __future__ import annotations
+
+import math
+import os
+from pathlib import Path
+import pickle
+import sys
+import types
+import zipfile
+
+import numpy as np
+import pytest
+
+from lrcman.services.alignment import openvino_runtime, phonemes, vocalrc_model
+from lrcman.services.alignment.base import (
+    AlignmentCancelled,
+    AlignmentError,
+    AlignmentTask,
+    LineRequest,
+)
+from tests.alignment_fakes import LetterModel
+
+_DICTIONARY = {
+    "every": "EH1 V ER0 IY0",
+    "that's": "DH AE1 T S",
+    "singing": "S IH1 NG IH0 NG",
+    "oh": "OW1",
+    "two": "T UW1",
+    "four": "F AO1 R",
+    "love": "L AH1 V # comment",
+}
+
+
+# ----------------------------------------------------------------------
+# Pronunciation
+# ----------------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("word", "expected"),
+    [
+        ("국물", "kuŋmul"),  # nasalization
+        ("독립", "toŋnip"),
+        ("신라", "silla"),  # lateralization
+        ("같이", "katʃi"),  # palatalization
+        ("닭이", "talki"),  # liaison of a consonant cluster
+        ("축하", "tʃuka"),  # aspiration
+        ("좋아", "tʃoa"),  # silent h
+        ("24", "isipsa"),
+        ("1004", "tʃʌnsa"),
+        ("사랑해~", "saɾaŋhe"),
+    ],
+)
+def test_korean_words_follow_sound_changes(word: str, expected: str) -> None:
+    assert phonemes.phones(word, {}, korean_digits=True) == expected
+
+
+@pytest.mark.parametrize(
+    ("word", "expected"),
+    [
+        ("Every", "evɚi"),
+        ("thats", "ðæts"),
+        ("singin\u2019", "siŋiŋ"),
+        ("ohhhh!", "ou"),
+        ("(love-love)", "ləvləv"),
+        ("24", "tufoɹ"),
+        ("zyx", "ziks"),  # not in the dictionary
+        ("♪", ""),
+    ],
+)
+def test_english_words_use_the_dictionary_loosely(word: str, expected: str) -> None:
+    assert phonemes.phones(word, _DICTIONARY, korean_digits=False) == expected
+
+
+def test_readable_scripts_and_digit_language() -> None:
+    assert phonemes.can_read("사랑") and phonemes.can_read("café") and phonemes.can_read("7")
+    assert not phonemes.can_read("さよなら") and not phonemes.can_read("~ ♪ ~")
+    lines = [["사랑해", "2"], ["love", "2"], ["2", "3"]]
+    assert phonemes.korean_digit_lines(lines) == [True, False, True]
+    assert phonemes.korean_digit_lines(lines[1:]) == [False, False]
+
+
+# ----------------------------------------------------------------------
+# CTC alignment
+# ----------------------------------------------------------------------
+def _align(model: LetterModel, *lines: LineRequest) -> list:
+    task = AlignmentTask()
+    return model.align(model.score(None, task), lines, task)
+
+
+def test_words_get_the_time_at_which_they_are_sung() -> None:
+    song = [(1.0, "hello"), (1.5, "world"), (2.0, "????"), (3.0, "bye")]
+    first, second = _align(
+        LetterModel(song, seconds=5),
+        LineRequest(("Hello ", "- ", "world")),
+        LineRequest(("bye",)),
+    )
+    hello, dash, world = first.spans
+    assert hello == pytest.approx((1.0, 1.28))
+    assert dash is None  # nothing to pronounce
+    assert world == pytest.approx((1.5, 1.78))
+    assert second.spans[0] == pytest.approx((3.0, 3.16))
+    assert first.confidence == pytest.approx(-0.05, abs=1e-3)
+
+
+def test_expected_window_picks_the_repetition_but_cannot_overrule_the_audio() -> None:
+    model = LetterModel([(1.0, "love"), (5.0, "love")], seconds=40)
+    for expected in (1.0, 5.0):
+        window = (expected - 0.5, expected + 2)
+        [line] = _align(model, LineRequest(("love",), window))
+        assert line.spans[0][0] == pytest.approx(expected)
+
+    model = LetterModel([(1.0, "love")], seconds=40)
+    [line] = _align(model, LineRequest(("love",), (30.0, 32.0)))
+    assert line.spans[0][0] == pytest.approx(1.0, abs=0.03)
+
+
+def test_alignment_reports_impossible_lyrics_and_stops_when_cancelled() -> None:
+    model = LetterModel(seconds=1)
+    with pytest.raises(AlignmentError) as caught:
+        _align(model, LineRequest(("a" * 30,)))
+    assert caught.value.key == "word_sync.error.too_short"
+
+    model = LetterModel(seconds=60)
+    task = AlignmentTask()
+    scores = model.score(None, task)
+    task.cancel()
+    with pytest.raises(AlignmentCancelled):
+        model.align(scores, [LineRequest(("love",))], task)
+
+
+# ----------------------------------------------------------------------
+# VocaLRC model
+# ----------------------------------------------------------------------
+def test_log_mel_shows_a_tone_in_its_band() -> None:
+    time = np.arange(3 * 16_000) / 16_000
+    mel = vocalrc_model.log_mel(np.sin(2 * np.pi * 1000 * time).astype(np.float32))
+    assert mel.shape == (128, 3000) and mel.dtype == np.float32
+    band = mel[:, 100].argmax()
+    # Mels are linear up to 1 kHz, which is mel 15 of about 45 at 8 kHz.
+    assert band == pytest.approx(15 / 45.2 * 129, abs=1.5)
+    assert mel[band, 100] - mel[band, 2000] > 1  # the rest is padded silence
+
+
+def test_gelu_and_log_softmax_match_their_definitions() -> None:
+    x = np.linspace(-6, 6, 101)
+    exact = [0.5 * v * (1 + math.erf(v / math.sqrt(2))) for v in x]
+    assert np.allclose(vocalrc_model._gelu(x), exact, atol=1e-6)
+    probabilities = np.exp(vocalrc_model.log_softmax(np.array([[1000.0, 1000.0, -5.0]])))
+    assert np.allclose(probabilities, [[0.5, 0.5, 0.0]])
+
+
+@pytest.fixture
+def fake_torch(monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
+    """Provide the names that PyTorch checkpoints refer to while writing one."""
+    torch = types.ModuleType("torch")
+    torch.FloatStorage = type("FloatStorage", (), {"__module__": "torch"})
+    utils = types.ModuleType("torch._utils")
+
+    def _rebuild_tensor_v2(*_args: object) -> None: ...
+
+    _rebuild_tensor_v2.__module__ = "torch._utils"
+    _rebuild_tensor_v2.__qualname__ = "_rebuild_tensor_v2"
+    utils._rebuild_tensor_v2 = _rebuild_tensor_v2
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setitem(sys.modules, "torch._utils", utils)
+    return torch
+
+
+def _write_checkpoint(path: Path, torch: types.ModuleType, stride: tuple) -> None:
+    class Storage:
+        pass
+
+    class Tensor:
+        def __reduce__(self) -> tuple:
+            rebuild = sys.modules["torch._utils"]._rebuild_tensor_v2
+            return rebuild, (Storage(), 1, (2, 2), stride, False, None)
+
+    class Pickler(pickle.Pickler):
+        def persistent_id(self, obj: object) -> tuple | None:
+            if isinstance(obj, Storage):
+                return ("storage", torch.FloatStorage, "0", "cpu", 5)
+            return None
+
+    with zipfile.ZipFile(path, "w") as archive:
+        with archive.open("model/data.pkl", "w") as stream:
+            Pickler(stream, protocol=2).dump({"weight": Tensor()})
+        archive.writestr("model/data/0", np.arange(5, dtype="<f4").tobytes())
+
+
+def test_checkpoint_tensors_are_read_without_pytorch(
+    tmp_path: Path, fake_torch: types.ModuleType
+) -> None:
+    path = tmp_path / "weights.pt"
+    _write_checkpoint(path, fake_torch, stride=(2, 1))
+    tensors = vocalrc_model.load_tensors(path)
+    assert tensors["weight"].tolist() == [[1.0, 2.0], [3.0, 4.0]]
+
+    _write_checkpoint(path, fake_torch, stride=(1, 2))
+    with pytest.raises(pickle.UnpicklingError, match="contiguous"):
+        vocalrc_model.load_tensors(path)
+
+
+def test_checkpoint_cannot_run_code(tmp_path: Path) -> None:
+    class Exploit:
+        def __reduce__(self) -> tuple:
+            return eval, ("1/0",)
+
+    path = tmp_path / "weights.pt"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("model/data.pkl", pickle.dumps({"weight": Exploit()}))
+    with pytest.raises(pickle.UnpicklingError, match="eval"):
+        vocalrc_model.load_tensors(path)
+
+
+def test_openvino_runs_on_this_computer_without_reporting_usage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("OPENVINO_TELEMETRY_OPTOUT", raising=False)
+    openvino_runtime.check_runtime()
+    assert os.environ["OPENVINO_TELEMETRY_OPTOUT"] == "1"

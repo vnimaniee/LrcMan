@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
 import logging
 from pathlib import Path
@@ -57,7 +58,9 @@ from lrcman.core.models import (
     LyricsWord,
     SyncLevel,
 )
+from lrcman.core.settings import AppSettings
 from lrcman.i18n.translator import Translator
+from lrcman.services.alignment.word_sync import WordSyncResult, WordSyncService
 from lrcman.services.lyrics_editor import (
     clear_document_romanizations,
     clear_document_translations,
@@ -74,6 +77,7 @@ from lrcman.services.lyrics_editor import (
 )
 from lrcman.ui.lyrics_preview import ClickSeekSlider, _make_player_icon
 from lrcman.ui.styles import apply_window_titlebar_theme, get_theme_palette
+from lrcman.ui.word_sync_dialog import WordSyncDialog
 
 try:
     from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
@@ -97,11 +101,25 @@ def _format_ms_readout(ms: int) -> str:
     return f"{minutes:02d}:{seconds:02d}.{millis:03d}"
 
 
+def _format_row_numbers(rows: Sequence[int]) -> str:
+    """Return sorted rows as line numbers with ranges, such as "1-3, 8"."""
+    ranges: list[list[int]] = []
+    for number in (row + 1 for row in rows):
+        if ranges and number == ranges[-1][1] + 1:
+            ranges[-1][1] = number
+        else:
+            ranges.append([number, number])
+    return ", ".join(
+        str(first) if first == last else f"{first}-{last}" for first, last in ranges
+    )
+
+
 class _PlaybackDelegate(QStyledItemDelegate):
     """Highlights the row (or column) at the playback position, not the selection.
 
-    Painting it here instead of changing item data avoids itemChanged signals and
-    keeps an open cell editor from being reset while audio is playing.
+    It also tints marked rows. Painting both here instead of changing item data
+    avoids itemChanged signals and keeps an open cell editor from being reset while
+    audio is playing.
     """
 
     def __init__(
@@ -111,6 +129,7 @@ class _PlaybackDelegate(QStyledItemDelegate):
         self._table = table
         self._by_column = by_column
         self._section = -1
+        self._marked: frozenset[int] = frozenset()
         self.set_theme(theme_mode)
 
     @property
@@ -126,9 +145,20 @@ class _PlaybackDelegate(QStyledItemDelegate):
         self._table.viewport().update()
         return True
 
+    @property
+    def marked(self) -> frozenset[int]:
+        """Return the rows or columns tinted because they need attention."""
+        return self._marked
+
+    def set_marked(self, sections: Collection[int]) -> None:
+        """Set the rows or columns tinted because they need attention."""
+        self._marked = frozenset(sections)
+        self._table.viewport().update()
+
     def set_theme(self, theme_mode: str) -> None:
         palette = get_theme_palette(theme_mode)
         self._fill = QColor(palette.lyric_word_current_bg)
+        self._marked_fill = QColor(palette.warning_bg)
         self._accent = QColor(palette.accent)
         self._table.viewport().update()
 
@@ -142,6 +172,8 @@ class _PlaybackDelegate(QStyledItemDelegate):
         if self._by_column:
             section, offset = offset, section
         if section != self._section:
+            if section in self._marked:
+                painter.fillRect(option.rect, self._marked_fill)
             super().paint(painter, option, index)
             return
         painter.fillRect(option.rect, self._fill)
@@ -184,10 +216,18 @@ class LyricsEditorDialog(QDialog):
         artist: str = "",
         album: str = "",
         theme_mode: str = "light",
+        word_sync: WordSyncService | None = None,
+        settings: AppSettings | None = None,
+        save_settings_fn: Callable[[], None] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._translator = translator
+        self._word_sync = word_sync if word_sync is not None else WordSyncService()
+        self._settings = settings if settings is not None else AppSettings()
+        self._save_settings_fn = save_settings_fn
+        self._word_sync_dialog: WordSyncDialog | None = None
+        self._word_sync_result: WordSyncResult | None = None
         self._track = track
         self._theme_mode = theme_mode
         self._meta_title = title or (track.title if track is not None else "")
@@ -256,6 +296,11 @@ class LyricsEditorDialog(QDialog):
         """Return the current audio playback/sync cursor position in milliseconds."""
         return self._position_ms
 
+    @property
+    def word_sync_dialog(self) -> WordSyncDialog | None:
+        """Return the active WordSyncDialog instance, if open."""
+        return self._word_sync_dialog
+
     def apply_theme(self, theme_mode: str) -> None:
         """Apply light or dark theme styling to editor icons and titlebar."""
         self._theme_mode = theme_mode
@@ -265,6 +310,8 @@ class LyricsEditorDialog(QDialog):
         self._line_highlight.set_theme(theme_mode)
         self._word_highlight.set_theme(theme_mode)
         self._update_transport_ui()
+        if self._word_sync_dialog is not None:
+            self._word_sync_dialog.apply_theme(theme_mode)
 
     def showEvent(self, event: QShowEvent) -> None:
         super().showEvent(event)
@@ -396,6 +443,20 @@ class LyricsEditorDialog(QDialog):
         tools_row.addWidget(self.sort_button)
         layout.addLayout(tools_row)
 
+        # Outcome of the last automatic word sync, until dismissed or undone.
+        self._word_sync_bar = QWidget(parent)
+        word_sync_row = QHBoxLayout(self._word_sync_bar)
+        word_sync_row.setContentsMargins(0, 0, 0, 0)
+        word_sync_row.setSpacing(6)
+        self.word_sync_banner = QLabel(self._word_sync_bar)
+        self.word_sync_banner.setObjectName("infoBanner")
+        self.word_sync_banner.setWordWrap(True)
+        self.dismiss_word_sync_button = QPushButton(self._word_sync_bar)
+        self.dismiss_word_sync_button.clicked.connect(self.dismiss_word_sync_result)
+        word_sync_row.addWidget(self.word_sync_banner, stretch=1)
+        word_sync_row.addWidget(self.dismiss_word_sync_button)
+        layout.addWidget(self._word_sync_bar)
+
         splitter = QSplitter(Qt.Orientation.Vertical, parent)
         splitter.setChildrenCollapsible(False)
 
@@ -478,12 +539,16 @@ class LyricsEditorDialog(QDialog):
         self.split_words_button = QPushButton(self._words_group)
         self.split_words_button.clicked.connect(self.split_selected_line_into_words)
 
+        self.auto_sync_button = QPushButton(self._words_group)
+        self.auto_sync_button.clicked.connect(self.open_word_sync_dialog)
+
         self.clear_words_button = QPushButton(self._words_group)
         self.clear_words_button.clicked.connect(self.clear_selected_line_words)
 
         word_actions.addWidget(self.add_word_button)
         word_actions.addWidget(self.delete_word_button)
         word_actions.addWidget(self.split_words_button)
+        word_actions.addWidget(self.auto_sync_button)
         word_actions.addWidget(self.clear_words_button)
         word_actions.addStretch(1)
         words_layout.addLayout(word_actions)
@@ -672,6 +737,8 @@ class LyricsEditorDialog(QDialog):
         self.add_word_button.setText(self._t("editor.add_word"))
         self.delete_word_button.setText(self._t("editor.delete_word"))
         self.split_words_button.setText(self._t("editor.split_words"))
+        self.auto_sync_button.setText(self._t("editor.auto_sync_words"))
+        self.dismiss_word_sync_button.setText(self._t("editor.word_sync.dismiss"))
         self.clear_words_button.setText(self._t("editor.clear_words"))
         self.words_table.setVerticalHeaderLabels(
             [
@@ -701,6 +768,10 @@ class LyricsEditorDialog(QDialog):
 
         self._update_transport_ui()
         self._update_summary_label()
+        self._update_word_sync_marks()
+        self._update_visual_button_states()
+        if self._word_sync_dialog is not None:
+            self._word_sync_dialog.retranslate_ui()
 
     # ------------------------------------------------------------------
     # Document State, Undo/Redo, and Visual Editing Actions
@@ -971,6 +1042,103 @@ class LyricsEditorDialog(QDialog):
         )
 
     # ------------------------------------------------------------------
+    # Automatic Word Sync
+    # ------------------------------------------------------------------
+    def _can_auto_sync(self) -> bool:
+        return self._audio_path is not None and any(
+            line.start_ms is not None and line.text.strip()
+            for line in self._document.lines
+        )
+
+    def open_word_sync_dialog(self) -> WordSyncDialog | None:
+        """Open the dialog that finds the time of every word in the audio."""
+        if self._word_sync_dialog is not None or not self._can_auto_sync():
+            return self._word_sync_dialog
+        self.release_media()
+        self._update_transport_ui()
+
+        selected = self.lines_table.selectionModel().selectedRows()
+        dialog = WordSyncDialog(
+            self._translator,
+            self._word_sync,
+            self._document,
+            self._audio_path,
+            selected_rows={index.row() for index in selected},
+            engine_id=self._settings.word_sync_engine,
+            theme_mode=self._theme_mode,
+            parent=self,
+        )
+        dialog.synced.connect(self._on_words_synced)
+        dialog.engine_selected.connect(self._on_word_sync_engine_selected)
+        dialog.finished.connect(self._on_word_sync_dialog_closed)
+        self._word_sync_dialog = dialog
+        dialog.open()
+        return dialog
+
+    def _on_words_synced(self, result: WordSyncResult) -> None:
+        self._word_sync_result = result
+        self._commit_document(result.document)
+
+    def _on_word_sync_engine_selected(self, engine_id: str) -> None:
+        self._settings.word_sync_engine = engine_id
+        if self._save_settings_fn is not None:
+            self._save_settings_fn()
+
+    def _on_word_sync_dialog_closed(self, _result: int) -> None:
+        if self._word_sync_dialog is not None:
+            self._word_sync_dialog.deleteLater()
+            self._word_sync_dialog = None
+
+    def dismiss_word_sync_result(self) -> None:
+        """Hide the outcome of the last automatic word sync and its marks."""
+        self._word_sync_result = None
+        self._update_word_sync_marks()
+
+    def _update_word_sync_marks(self) -> None:
+        """Show the outcome of the last word sync and mark its doubtful lines."""
+        review, unsynced = self._rows_needing_attention()
+        messages: list[str] = []
+        result = self._word_sync_result
+        if result is not None and self._document is result.document:
+            count = len(result.synced_rows)
+            messages.append(self._t("editor.word_sync.done", count=count))
+        for key, rows in (
+            ("editor.word_sync.review", review),
+            ("editor.word_sync.unsynced", unsynced),
+        ):
+            if rows:
+                messages.append(self._t(key, rows=_format_row_numbers(rows)))
+
+        self._line_highlight.set_marked(review)
+        banner = self.word_sync_banner
+        banner.setText("\n".join(messages))
+        banner.setObjectName("warningBanner" if review or unsynced else "infoBanner")
+        # Style rules are matched against the new name only when polished again.
+        banner.style().unpolish(banner)
+        banner.style().polish(banner)
+        self._word_sync_bar.setVisible(bool(messages))
+
+    def _rows_needing_attention(self) -> tuple[list[int], list[int]]:
+        """Return the doubtful and the unsynced rows of the last word sync.
+
+        Lines are recognized by their content. So this follows lines that move, and
+        leaves out lines once they are corrected and everything once it is undone.
+        """
+        result = self._word_sync_result
+        if result is None:
+            return [], []
+        before, lines = result.document.lines, self._document.lines
+        synced = {before[row].words for row in result.synced_rows}
+        if not any(line.words in synced for line in lines):
+            return [], []
+        doubtful = {before[row].words for row in result.review_rows}
+        unsynced = {before[row] for row in result.unsynced_rows}
+        return (
+            [row for row, line in enumerate(lines) if line.words in doubtful],
+            [row for row, line in enumerate(lines) if line in unsynced],
+        )
+
+    # ------------------------------------------------------------------
     # Table Population & Inline Cell Edits
     # ------------------------------------------------------------------
     def _populate_lines_table(self, *, select_row: int = -1) -> None:
@@ -1002,6 +1170,7 @@ class LyricsEditorDialog(QDialog):
             self._populate_words_table(select_row)
         else:
             self._populate_words_table(-1)
+        self._update_word_sync_marks()
         self._update_playback_highlight(scroll=False)
         self._update_visual_button_states()
 
@@ -1559,6 +1728,15 @@ class LyricsEditorDialog(QDialog):
         self.split_words_button.setEnabled(
             has_line and bool(self._document.lines[row].text.strip())
         )
+        can_auto_sync = self._can_auto_sync()
+        self.auto_sync_button.setEnabled(can_auto_sync)
+        self.auto_sync_button.setToolTip(
+            self._t(
+                "editor.auto_sync_words.tooltip"
+                if can_auto_sync
+                else "editor.auto_sync_words.unavailable"
+            )
+        )
 
     def _update_summary_label(self) -> None:
         sync_key_map = {
@@ -1589,6 +1767,8 @@ class LyricsEditorDialog(QDialog):
         return max(max_ms, 60_000)
 
     def reject(self) -> None:
+        if self._word_sync_dialog is not None:
+            self._word_sync_dialog.reject()
         self.release_media()
         super().reject()
 

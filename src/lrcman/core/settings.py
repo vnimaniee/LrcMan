@@ -68,6 +68,7 @@ class AppSettings:
     preview_word_wrap: bool = False
     use_free_query: bool = False
     debug_logging: bool = False
+    word_sync_engine: str = "vocalrc"
     enabled_providers: list[str] = field(
         default_factory=lambda: list(DEFAULT_PROVIDER_IDS)
     )
@@ -127,6 +128,9 @@ class AppSettings:
             ),
             debug_logging=bool(
                 raw.get("debug_logging", defaults.debug_logging)
+            ),
+            word_sync_engine=str(
+                raw.get("word_sync_engine", defaults.word_sync_engine)
             ),
             enabled_providers=providers,
             last_open_dir=str(raw.get("last_open_dir", "")),

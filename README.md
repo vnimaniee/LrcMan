@@ -36,6 +36,12 @@
   - **Visual Editor (Primary)**: global timestamp offset shifting (`+/- ms`), chronological sorting, inline editing of line/word timestamps, lyrics, translations, and romanizations, playback-linked time stamping, automatic line-to-word splitting, bulk removal of translations/romanizations, and Undo/Redo.
   - **Source Text Editor (Advanced)**: lossless `TTML` editing (plus `ELRC` and `LRC`) with XML validation and one-click removal of formatting newlines between `<span>` elements inside `<p>` tags.
 
+- **Automatic Word Sync (Korean and English)**
+  - Turns line-synced lyrics into word-synced lyrics by analyzing the song: open the editor and choose **Auto-Sync Words...**.
+  - Runs entirely on your computer's CPU; no music or lyrics are uploaded. The model (about 675 MB) is downloaded from its original source on first use and can be deleted again in the same window.
+  - Copes with lyrics whose line times are shifted, leaves lines that are not sung (such as credits) unchanged, and highlights lines that should be checked by ear.
+  - Extensible `AlignmentEngine` registry for adding or replacing models without modifying the editor.
+
 - **Flexible Lyrics Application**
   - Save UTF-8 sidecar files (`.ttml`, `.elrc`, `.lrc`) and/or embed lyrics directly into audio tags (`MP3` `USLT` + `SYLT`, `FLAC`/`OGG`/`Opus` `LYRICS`, `M4A` `\xa9lyr`).
   - Displays an overwrite confirmation prompt whenever existing embedded lyrics or a target sidecar file would be replaced.
@@ -78,7 +84,7 @@ python -m venv .venv
 
 - `--debug`: Enable verbose debug logging to stderr and a rotating UTF-8 log file (`%APPDATA%\lrcman\logs\lrcman.log` on Windows).
 - `--log-file <path>`: Write debug logs to a custom file path (implies `--debug`).
-- `--smoke-test`: Launch the main window briefly and exit cleanly for automated verification.
+- `--smoke-test`: Launch the main window briefly, check the bundled inference libraries, and exit for automated verification.
 
 ---
 
@@ -132,6 +138,7 @@ lrcman/
 ├── pyproject.toml            # Package metadata and pytest configuration
 ├── requirements.txt          # Runtime dependencies
 ├── requirements-dev.txt      # Development, test, and build dependencies
+├── THIRD_PARTY_NOTICES.md    # Licenses of the work behind automatic word sync
 ├── scripts/
 │   ├── build.ps1             # PyInstaller build script
 │   └── generate_icon.py      # Multi-resolution icon generator
@@ -139,11 +146,17 @@ lrcman/
 │   ├── __main__.py           # Application entry point
 │   ├── core/                 # Domain models, settings, paths, logging config
 │   ├── i18n/                 # Locale detection and translation loader
-│   ├── services/             # Metadata reader, parsers, search, editor, apply, providers/
+│   ├── services/             # Metadata reader, parsers, search, editor, apply, providers/, alignment/
 │   ├── ui/                   # PySide6 windows, preview player, editor, log viewer, workers
 │   └── resources/            # Localization JSON catalogs and app icons
 └── tests/                    # Unit and pytest-qt UI tests
 ```
+
+---
+
+## Third-Party Work
+
+Automatic word sync builds on [VocaLRC](https://github.com/Backas03/VocaLRC), OpenAI's Whisper, and [OpenVINO](https://github.com/openvinotoolkit/openvino). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for details and licenses.
 
 ---
 
