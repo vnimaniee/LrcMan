@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLineEdit
 
 from lrcman.core.models import LyricsDocument, LyricsLine, LyricsWord, SyncLevel
@@ -259,6 +260,32 @@ def test_editor_left_hand_shortcuts_and_tab_scoping(qtbot) -> None:
     dialog._play_pause_shortcut.activated.emit()
     assert dialog._is_playing is True
     dialog.stop_playback()
+
+
+def test_line_shortcuts_select_one_line_while_modifiers_are_held(qtbot) -> None:
+    dialog = LyricsEditorDialog(Translator(language="en"), _sample_doc())
+    qtbot.addWidget(dialog)
+    with qtbot.waitActive(dialog):
+        dialog.show()
+        dialog.activateWindow()
+    original = dialog.document.lines
+    table = dialog.lines_table
+
+    ctrl = Qt.KeyboardModifier.ControlModifier
+    shift = Qt.KeyboardModifier.ShiftModifier
+    for key, modifiers, line_count in (
+        (Qt.Key.Key_R, ctrl, 3),  # Add a line after the first one.
+        (Qt.Key.Key_D, ctrl, 2),  # Delete only the added line.
+        (Qt.Key.Key_Z, ctrl, 3),  # Undo
+        (Qt.Key.Key_Z, ctrl | shift, 2),  # Redo
+    ):
+        qtbot.keyClick(table, key, modifiers)
+        assert len(dialog.document.lines) == line_count
+        assert [idx.row() for idx in table.selectionModel().selectedRows()] == [1]
+    assert dialog.document.lines == original
+
+    # Qt remembers the modifiers of the last key event, also in later tests.
+    qtbot.keyRelease(table, Qt.Key.Key_Control)
 
 
 def test_editor_highlights_playback_row_without_changing_selection(qtbot) -> None:

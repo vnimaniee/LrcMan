@@ -8,6 +8,7 @@ from pathlib import Path
 import time
 
 from PySide6.QtCore import (
+    QItemSelectionModel,
     QModelIndex,
     QPersistentModelIndex,
     QRect,
@@ -999,6 +1000,13 @@ class LyricsEditorDialog(QDialog):
 
         if 0 <= select_row < len(self._document.lines):
             self.lines_table.selectRow(select_row)
+            # While Ctrl or Shift is held, as after a shortcut, selectRow() keeps
+            # other rows selected, and the next Ctrl+D would delete them as well.
+            self.lines_table.selectionModel().select(
+                self.lines_table.currentIndex(),
+                QItemSelectionModel.SelectionFlag.ClearAndSelect
+                | QItemSelectionModel.SelectionFlag.Rows,
+            )
             self._populate_words_table(select_row)
         else:
             self._populate_words_table(-1)
