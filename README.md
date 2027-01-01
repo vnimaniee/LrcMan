@@ -35,6 +35,7 @@
 - **Dedicated Lyrics Editor**
   - **Visual Editor (Primary)**: global timestamp offset shifting (`+/- ms`), chronological sorting, inline editing of line/word timestamps, lyrics, translations, and romanizations, playback-linked time stamping, automatic line-to-word splitting, bulk removal of translations/romanizations, and Undo/Redo.
   - **Source Text Editor (Advanced)**: lossless `TTML` editing (plus `ELRC` and `LRC`) with XML validation and one-click removal of formatting newlines between `<span>` elements inside `<p>` tags.
+  - Asks before unsaved edits are lost, whether you close the editor, remove its track, or exit.
 
 - **Automatic Word Sync (Korean and English)**
   - Turns line-synced lyrics into word-synced lyrics by analyzing the song: open the editor and choose **Auto-Sync Words...**.

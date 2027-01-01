@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtWidgets import QLineEdit
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import QApplication, QLineEdit, QMessageBox
+import pytest
 
 from lrcman.core.models import LyricsDocument, LyricsLine, LyricsWord, SyncLevel
 from lrcman.core.settings import AppSettings
@@ -14,6 +16,9 @@ from lrcman.services.providers.registry import ProviderRegistry
 from lrcman.ui.editor_dialog import LyricsEditorDialog
 from lrcman.ui.main_window import MainWindow
 from tests.ui.test_main_window import _RecordingProvider, _create_flac
+
+# The shared test fixture replaces this method, so keep the real one.
+_ask_about_unsaved_edits = LyricsEditorDialog._ask_about_unsaved_edits
 
 
 def _sample_doc() -> LyricsDocument:
@@ -40,6 +45,29 @@ def _sample_doc() -> LyricsDocument:
         plain_text="Hello world\nSecond line",
         source_provider="lrclib",
     )
+
+
+def _open_editor(qtbot) -> LyricsEditorDialog:
+    dialog = LyricsEditorDialog(Translator(language="en"), _sample_doc())
+    qtbot.addWidget(dialog)
+    with qtbot.waitActive(dialog):
+        dialog.show()
+        dialog.activateWindow()
+    return dialog
+
+
+def _answer_unsaved_prompt(
+    monkeypatch: pytest.MonkeyPatch, answer: QMessageBox.StandardButton
+) -> list[LyricsEditorDialog]:
+    """Answer the prompt about unsaved edits and return the editors that show it."""
+    asked: list[LyricsEditorDialog] = []
+
+    def _answer(editor: LyricsEditorDialog) -> QMessageBox.StandardButton:
+        asked.append(editor)
+        return answer
+
+    monkeypatch.setattr(LyricsEditorDialog, "_ask_about_unsaved_edits", _answer)
+    return asked
 
 
 def test_editor_visual_edits_undo_redo_and_word_sync(qtbot) -> None:
@@ -261,6 +289,32 @@ def test_editor_left_hand_shortcuts_and_tab_scoping(qtbot) -> None:
     dialog.stop_playback()
 
 
+def test_line_shortcuts_select_one_line_while_modifiers_are_held(qtbot) -> None:
+    dialog = LyricsEditorDialog(Translator(language="en"), _sample_doc())
+    qtbot.addWidget(dialog)
+    with qtbot.waitActive(dialog):
+        dialog.show()
+        dialog.activateWindow()
+    original = dialog.document.lines
+    table = dialog.lines_table
+
+    ctrl = Qt.KeyboardModifier.ControlModifier
+    shift = Qt.KeyboardModifier.ShiftModifier
+    for key, modifiers, line_count in (
+        (Qt.Key.Key_R, ctrl, 3),  # Add a line after the first one.
+        (Qt.Key.Key_D, ctrl, 2),  # Delete only the added line.
+        (Qt.Key.Key_Z, ctrl, 3),  # Undo
+        (Qt.Key.Key_Z, ctrl | shift, 2),  # Redo
+    ):
+        qtbot.keyClick(table, key, modifiers)
+        assert len(dialog.document.lines) == line_count
+        assert [idx.row() for idx in table.selectionModel().selectedRows()] == [1]
+    assert dialog.document.lines == original
+
+    # Qt remembers the modifiers of the last key event, also in later tests.
+    qtbot.keyRelease(table, Qt.Key.Key_Control)
+
+
 def test_editor_highlights_playback_row_without_changing_selection(qtbot) -> None:
     lines = tuple(
         LyricsLine(
@@ -376,3 +430,203 @@ def test_editor_words_are_laid_out_horizontally(qtbot) -> None:
     table.selectColumn(1)
     dialog.delete_word_button.click()
     assert [w.text for w in dialog.document.lines[0].words[:3]] == ["w0 ", "w2 ", "w3 "]
+
+
+def test_editor_without_unsaved_edits_closes_without_asking(qtbot, monkeypatch) -> None:
+    asked = _answer_unsaved_prompt(monkeypatch, QMessageBox.StandardButton.Cancel)
+
+    untouched = _open_editor(qtbot)
+    untouched.editor_tabs.setCurrentIndex(1)
+    assert untouched.close() is True
+
+    undone = _open_editor(qtbot)
+    undone.shift_all_timestamps(500)
+    undone.undo_button.click()
+    assert undone.close() is True
+
+    saved = _open_editor(qtbot)
+    saved.shift_all_timestamps(500)
+    saved.save_button.click()
+    assert saved.isVisible() is False
+    assert asked == []
+
+
+@pytest.mark.parametrize("way", ["window", "cancel", "escape"])
+def test_closing_the_editor_asks_about_unsaved_edits(qtbot, monkeypatch, way: str) -> None:
+    def _close(dialog: LyricsEditorDialog) -> None:
+        if way == "window":
+            dialog.close()
+        elif way == "cancel":
+            dialog.cancel_button.click()
+        else:
+            qtbot.keyClick(dialog, Qt.Key.Key_Escape)
+
+    for answer, stays_open, saves in (
+        (QMessageBox.StandardButton.Cancel, True, False),
+        (QMessageBox.StandardButton.Discard, False, False),
+        (QMessageBox.StandardButton.Save, False, True),
+    ):
+        asked = _answer_unsaved_prompt(monkeypatch, answer)
+        dialog = _open_editor(qtbot)
+        saved: list[LyricsDocument] = []
+        dialog.lyrics_saved.connect(lambda _path, doc, docs=saved: docs.append(doc))
+        dialog.shift_all_timestamps(500)
+        edited = dialog.document
+
+        _close(dialog)
+        assert asked == [dialog]
+        assert dialog.isVisible() is stays_open
+        assert dialog.document is edited
+        assert saved == ([edited] if saves else [])
+
+
+def test_text_still_being_typed_is_an_unsaved_edit(qtbot, monkeypatch) -> None:
+    asked = _answer_unsaved_prompt(monkeypatch, QMessageBox.StandardButton.Cancel)
+    dialog = _open_editor(qtbot)
+
+    dialog.lines_table.editItem(dialog.lines_table.item(1, 3))
+    qtbot.keyClicks(QApplication.focusWidget(), "Typed line")
+    assert dialog.close() is False
+    assert asked == [dialog]
+    assert dialog.document.lines[1].text == "Typed line"
+    assert dialog.lines_table.hasFocus() is True
+
+
+def test_invalid_source_text_keeps_the_editor_open(qtbot, monkeypatch) -> None:
+    asked = _answer_unsaved_prompt(monkeypatch, QMessageBox.StandardButton.Save)
+    dialog = _open_editor(qtbot)
+
+    dialog.editor_tabs.setCurrentIndex(1)
+    dialog.source_text_edit.setFocus()
+    dialog.source_text_edit.setPlainText("<tt>broken")
+    assert dialog.close() is False
+    assert asked == [dialog]
+    assert dialog.source_error_banner.isVisible() is True
+    assert dialog.source_text_edit.toPlainText() == "<tt>broken"
+    # The user can keep typing right away.
+    assert dialog.source_text_edit.hasFocus() is True
+
+
+def test_unsaved_edits_prompt_offers_save_discard_and_cancel(qtbot) -> None:
+    dialog = _open_editor(qtbot)
+    labels: list[str] = []
+
+    def _answer(button: QMessageBox.StandardButton | None) -> None:
+        box = QApplication.activeModalWidget()
+        labels[:] = [b.text() for b in box.buttons()]
+        if button is None:
+            qtbot.keyClick(box, Qt.Key.Key_Escape)
+        else:
+            box.button(button).click()
+
+    standard = QMessageBox.StandardButton
+    for button, expected in (
+        (standard.Save, standard.Save),
+        (standard.Discard, standard.Discard),
+        (standard.Cancel, standard.Cancel),
+        (None, standard.Cancel),
+    ):
+        QTimer.singleShot(0, lambda button=button: _answer(button))
+        assert _ask_about_unsaved_edits(dialog) == expected
+        assert sorted(labels) == ["Cancel", "Close Without Saving", "Save to Preview"]
+
+
+def _open_main_window(qtbot, tmp_path: Path, *, track_count: int) -> MainWindow:
+    """Return a main window that lists some tracks and has the first one selected."""
+    paths = [tmp_path / f"{number}_idol.flac" for number in range(track_count)]
+    for path in paths:
+        _create_flac(path)
+    window = MainWindow(
+        Translator(language="en"),
+        search_service=LyricsSearchService(ProviderRegistry([_RecordingProvider()])),
+        settings=AppSettings(language="en", enabled_providers=["lrclib"]),
+        settings_path=tmp_path / "settings.json",
+    )
+    qtbot.addWidget(window)
+    assert window.add_paths(paths) == track_count
+    assert window.tracks_table.currentRow() == 0
+    return window
+
+
+def test_reopening_the_editor_keeps_or_saves_unsaved_edits(
+    qtbot, tmp_path: Path, monkeypatch
+) -> None:
+    window = _open_main_window(qtbot, tmp_path, track_count=2)
+    editor = window.open_editor_dialog()
+    assert editor is not None
+    editor.shift_all_timestamps(500)
+    edited = editor.document
+    window.tracks_table.selectRow(1)
+
+    # Cancelling keeps the open editor.
+    _answer_unsaved_prompt(monkeypatch, QMessageBox.StandardButton.Cancel)
+    assert window.open_editor_dialog() is editor
+    assert window.editor_dialog is editor
+    assert editor.isVisible() is True
+
+    # Saving updates the edited track and still opens the selected one.
+    _answer_unsaved_prompt(monkeypatch, QMessageBox.StandardButton.Save)
+    editor = window.open_editor_dialog()
+    assert editor is not None
+    assert editor.track == window.tracks[1]
+    assert editor.document.lines[0].start_ms == edited.lines[0].start_ms - 500
+    assert window.tracks_table.currentRow() == 1
+    window.tracks_table.selectRow(0)
+    assert window.current_document is edited
+
+    # Reopening the editor for the same track continues with the saved edits.
+    window.tracks_table.selectRow(1)
+    editor.shift_all_timestamps(700)
+    edited = editor.document
+    editor = window.open_editor_dialog()
+    assert editor is not None
+    assert editor.document is edited
+
+
+def test_removing_a_track_or_exiting_warns_about_unsaved_edits(
+    qtbot, tmp_path: Path, monkeypatch
+) -> None:
+    asked = _answer_unsaved_prompt(monkeypatch, QMessageBox.StandardButton.Cancel)
+    messages: list[str] = []
+    answer = QMessageBox.StandardButton.No
+
+    def _reply(_parent, _title, text, *_args) -> QMessageBox.StandardButton:
+        messages.append(text)
+        return answer
+
+    monkeypatch.setattr(QMessageBox, "question", _reply)
+    monkeypatch.setattr(QMessageBox, "warning", _reply)
+    window = _open_main_window(qtbot, tmp_path, track_count=4)
+    window.show()
+
+    def _open_edited_editor() -> LyricsEditorDialog:
+        editor = window.open_editor_dialog()
+        assert editor is not None
+        editor.shift_all_timestamps(500)
+        return editor
+
+    # Nothing is lost when unedited lyrics or other tracks are removed.
+    window.open_editor_dialog()
+    assert window.remove_tracks_at([0]) == 1
+    assert window.editor_dialog is None
+    editor = _open_edited_editor()
+    assert window.remove_tracks_at([1]) == 1
+    assert messages == []
+
+    assert window.remove_tracks_at([0]) == 0
+    assert window.close() is False
+    assert len(window.tracks) == 2
+    assert window.editor_dialog is editor
+    assert editor.isVisible() is True
+
+    answer = QMessageBox.StandardButton.Yes
+    assert window.remove_tracks_at([0]) == 1
+    assert window.editor_dialog is None
+    _open_edited_editor()
+    assert window.close() is True
+    assert window.editor_dialog is None
+
+    assert len(messages) == 4
+    assert all("unsaved edits" in message for message in messages)
+    # The answer already covers the editor, which must not ask again.
+    assert asked == []
