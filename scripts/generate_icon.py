@@ -116,6 +116,36 @@ def render_icon_image(size: int) -> QImage:
     return image
 
 
+def render_chevron_image(direction: str, color_hex: str, size: int = 32) -> QImage:
+    """Render a crisp anti-aliased chevron arrow PNG for QComboBox and QSpinBox."""
+    image = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.transparent)
+
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    scale = size / 16.0
+    painter.scale(scale, scale)
+
+    pen = QPen(QColor(color_hex), 1.65)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+
+    path = QPainterPath()
+    if direction == "up":
+        path.moveTo(4.0, 10.0)
+        path.lineTo(8.0, 6.0)
+        path.lineTo(12.0, 10.0)
+    else:
+        path.moveTo(4.0, 6.0)
+        path.lineTo(8.0, 10.0)
+        path.lineTo(12.0, 6.0)
+    painter.drawPath(path)
+    painter.end()
+    return image
+
+
 def image_to_png_bytes(image: QImage) -> bytes:
     """Encode a QImage as PNG bytes in memory."""
     buf = QBuffer()
@@ -169,6 +199,21 @@ def main() -> int:
             (icons_dir / "lrcman.png").write_bytes(png_bytes)
 
     write_ico(frames, icons_dir / "lrcman.ico")
+
+    chevron_specs = (
+        ("chevron_down_light.png", "down", "#71717a"),
+        ("chevron_down_light_disabled.png", "down", "#a1a1aa"),
+        ("chevron_down_dark.png", "down", "#a1a1aa"),
+        ("chevron_down_dark_disabled.png", "down", "#52525b"),
+        ("chevron_up_light.png", "up", "#71717a"),
+        ("chevron_up_light_disabled.png", "up", "#a1a1aa"),
+        ("chevron_up_dark.png", "up", "#a1a1aa"),
+        ("chevron_up_dark_disabled.png", "up", "#52525b"),
+    )
+    for filename, direction, color_hex in chevron_specs:
+        img = render_chevron_image(direction, color_hex, size=32)
+        (icons_dir / filename).write_bytes(image_to_png_bytes(img))
+
     print(f"Generated icons in {icons_dir}")
     return 0
 

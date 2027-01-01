@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from PySide6.QtWidgets import QLineEdit
+
 from lrcman.core.models import LyricsDocument, LyricsLine, LyricsWord, SyncLevel
 from lrcman.core.settings import AppSettings
 from lrcman.i18n.translator import Translator
@@ -50,7 +52,7 @@ def test_editor_visual_edits_undo_redo_and_word_sync(qtbot) -> None:
     qtbot.addWidget(dialog)
 
     assert dialog.lines_table.rowCount() == 2
-    assert dialog.words_table.rowCount() == 2
+    assert dialog.words_table.columnCount() == 2
     assert dialog.undo_button.isEnabled() is False
 
     # Shift all timestamps by +500ms using the offset spinbox.
@@ -69,7 +71,7 @@ def test_editor_visual_edits_undo_redo_and_word_sync(qtbot) -> None:
 
     # Edit word text in the word-sync table and verify line text updates too.
     dialog.lines_table.selectRow(0)
-    dialog.words_table.item(1, 2).setText("planet")
+    dialog.words_table.item(0, 1).setText("planet")
     assert dialog.document.lines[0].text == "Hello planet"
     assert dialog.lines_table.item(0, 3).text() == "Hello planet"
 
@@ -257,3 +259,120 @@ def test_editor_left_hand_shortcuts_and_tab_scoping(qtbot) -> None:
     dialog._play_pause_shortcut.activated.emit()
     assert dialog._is_playing is True
     dialog.stop_playback()
+
+
+def test_editor_highlights_playback_row_without_changing_selection(qtbot) -> None:
+    lines = tuple(
+        LyricsLine(
+            text="one two",
+            start_ms=1000 + i * 1000,
+            words=(
+                LyricsWord(start_ms=1000 + i * 1000, text="one "),
+                LyricsWord(start_ms=1500 + i * 1000, text="two"),
+            ),
+        )
+        for i in range(60)
+    )
+    dialog = LyricsEditorDialog(
+        Translator(language="en"),
+        LyricsDocument(sync_level=SyncLevel.WORD, lines=lines),
+    )
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+    table = dialog.lines_table
+
+    def _is_visible(row: int) -> bool:
+        rect = table.visualItemRect(table.item(row, 0))
+        return table.viewport().rect().contains(rect.center())
+
+    assert dialog._line_highlight.section == -1
+    dialog.seek_ms(1600)
+    assert dialog._line_highlight.section == 0
+    assert dialog._word_highlight.section == 1
+
+    # The highlight and scroll follow playback; the edit target does not move.
+    plain = table.grab().toImage()
+    dialog.seek_ms(41_000)
+    assert dialog._line_highlight.section == 40
+    assert _is_visible(40)
+    assert table.currentRow() == 0
+    assert dialog._word_highlight.section == -1
+    assert dialog.undo_button.isEnabled() is False
+    assert table.grab().toImage() != plain
+
+    # The highlight is actually painted on the row.
+    fill = dialog._line_highlight._fill
+    rect = table.visualItemRect(table.item(40, 3))
+    image = table.viewport().grab().toImage()
+    ratio = image.devicePixelRatio()
+    pixel = image.pixelColor(
+        int((rect.right() - 6) * ratio), int(rect.center().y() * ratio)
+    )
+    assert pixel == fill
+
+    # An open cell editor keeps its text and is not scrolled away.
+    table.setCurrentCell(40, 3)
+    table.editItem(table.item(40, 3))
+    editor = table.viewport().findChild(QLineEdit)
+    assert editor is not None
+    editor.setText("typing")
+    editor.setFocus()
+    qtbot.waitUntil(editor.hasFocus)
+    dialog.seek_ms(1000)
+    assert dialog._line_highlight.section == 0
+    assert editor.text() == "typing"
+    assert _is_visible(40)
+    table.setFocus()
+
+    # With following disabled only the highlight moves.
+    dialog.follow_checkbox.setChecked(False)
+    table.scrollToTop()
+    dialog.seek_ms(55_000)
+    assert dialog._line_highlight.section == 54
+    assert not _is_visible(54)
+    dialog.follow_checkbox.setChecked(True)
+    assert _is_visible(54)
+
+
+def test_editor_words_are_laid_out_horizontally(qtbot) -> None:
+    words = tuple(
+        LyricsWord(start_ms=1000 + i * 100, end_ms=1100 + i * 100, text=f"w{i} ")
+        for i in range(40)
+    )
+    line = LyricsLine(
+        text="".join(w.text for w in words).strip(), start_ms=1000, words=words
+    )
+    dialog = LyricsEditorDialog(
+        Translator(language="en"),
+        LyricsDocument(sync_level=SyncLevel.WORD, lines=(line,)),
+    )
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+    table = dialog.words_table
+
+    def _is_visible(row: int, col: int) -> bool:
+        rect = table.visualItemRect(table.item(row, col))
+        return table.viewport().rect().contains(rect)
+
+    assert (table.rowCount(), table.columnCount()) == (3, 40)
+    # Every field of several words is visible without vertical scrolling.
+    assert all(_is_visible(row, col) for row in range(3) for col in range(4))
+    assert table.verticalScrollBar().maximum() == 0
+
+    # Each row edits its own field.
+    table.item(1, 2).setText("00:01.210")
+    table.item(2, 2).setText("00:01.290")
+    edited = dialog.document.lines[0].words[2]
+    assert (edited.start_ms, edited.end_ms, edited.text) == (1210, 1290, "w2 ")
+
+    # Playback scrolls sideways to the current word.
+    dialog.seek_ms(4950)
+    assert dialog._word_highlight.section == 39
+    assert _is_visible(0, 39)
+
+    # Deleting removes the selected word columns.
+    table.selectColumn(1)
+    dialog.delete_word_button.click()
+    assert [w.text for w in dialog.document.lines[0].words[:3]] == ["w0 ", "w2 ", "w3 "]

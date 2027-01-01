@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from PySide6.QtWidgets import QPlainTextEdit
 
 from lrcman import __version__
@@ -165,7 +166,9 @@ def test_double_click_opens_search_window_and_load_displays_in_main_window(
     )
     qtbot.addWidget(window)
 
+    window.preview_tabs.setCurrentWidget(window.existing_text)
     assert window.add_paths([flac_path]) == 1
+    assert window.preview_tabs.currentWidget() is window.existing_text
     assert window.search_dialog is None
     assert window.current_document is None
 
@@ -243,7 +246,9 @@ def test_double_click_opens_search_window_and_load_displays_in_main_window(
     assert "#94a3b8" in dialog_active_html  # Upcoming word
 
     # Clicking 'Load' sends the selected lyrics to the main window's player preview.
+    assert window.preview_tabs.currentWidget() is window.existing_text
     dialog.load_button.click()
+    assert window.preview_tabs.currentWidget() is window.lyrics_player
     assert window.current_document is not None
     assert (
         "Lyrics for Yoru ni Kakeru YOASOBI"
@@ -306,8 +311,19 @@ def test_track_status_badges_and_individual_removal(
     )
     qtbot.addWidget(window)
 
+    no_track_text = "Select a track to view its existing lyrics."
+    no_lyrics_text = "No existing embedded or sidecar lyrics found for this track."
+    assert window.existing_text.placeholderText() == no_track_text
+
     assert window.add_paths([flac_path, mp3_path]) == 2
     assert window.tracks_table.rowCount() == 2
+
+    # The empty state differs between a track without lyrics and no selection.
+    window.tracks_table.selectRow(1)
+    assert window.existing_text.toPlainText() == ""
+    assert window.existing_text.placeholderText() == no_lyrics_text
+    window.tracks_table.clearSelection()
+    assert window.existing_text.placeholderText() == no_track_text
 
     # Compact initial badges with colored dot icons and full translated tooltips.
     assert window.tracks_table.iconSize().width() == 10
@@ -332,6 +348,7 @@ def test_track_status_badges_and_individual_removal(
     assert window.remove_selected_tracks() == 1
     assert window.tracks_table.rowCount() == 0
     assert window.act_remove_selected.isEnabled() is False
+    assert window.existing_text.placeholderText() == no_track_text
 
 
 def test_debug_logging_toggle_and_log_viewer_dialog(
@@ -576,6 +593,471 @@ def test_exit_confirmation_dialog_cancel_and_accept(
     )
     assert window.close() is True
     assert window.isVisible() is False
+
+
+def test_theme_switching_persists_and_propagates_to_dialogs(
+    qtbot, tmp_path: Path
+) -> None:
+    flac_path = tmp_path / "idol.flac"
+    _create_flac(flac_path)
+
+    settings_path = tmp_path / "settings.json"
+    service = LyricsSearchService(ProviderRegistry([_RecordingProvider()]))
+    window = MainWindow(
+        Translator(language="en"),
+        search_service=service,
+        settings=AppSettings(language="en", theme="light"),
+        settings_path=settings_path,
+    )
+    qtbot.addWidget(window)
+
+    assert window.active_theme == "light"
+    assert window.act_theme_light.isChecked() is True
+    assert window.act_theme_dark.isChecked() is False
+    assert window.nav_rail.isVisibleTo(window) is True
+    assert not window.theme_toggle_button.icon().isNull()
+
+    assert window.add_paths([flac_path]) == 1
+    assert "1 track(s)" in window._tracks_summary_label.text()
+
+    # Load synced lyrics into main window, then keep both dialogs open while toggling theme.
+    dialog = window.open_search_dialog_for_selected()
+    qtbot.addWidget(dialog)
+    dialog.search_button.click()
+    qtbot.waitUntil(lambda: dialog.selected_document is not None, timeout=5000)
+    dialog.load_button.click()
+
+    live_search = window.open_search_dialog_for_selected()
+    qtbot.addWidget(live_search)
+    editor = window.open_editor_dialog()
+    assert editor is not None
+    qtbot.addWidget(editor)
+
+    # Toggle to dark mode via the navigation rail button.
+    window.theme_toggle_button.click()
+    assert window.active_theme == "dark"
+    assert window.act_theme_dark.isChecked() is True
+    assert AppSettings.load(settings_path).theme == "dark"
+    assert live_search._theme_mode == "dark"
+    assert editor._theme_mode == "dark"
+
+    # Active karaoke spans reflect dark theme colors live.
+    window.lyrics_player.seek_ms(1700)
+    dark_html = window.lyrics_player.lyrics_view.active_line_html()
+    assert "#60a5fa" in dark_html
+    assert "#1e3a5f" in dark_html
+
+    # Switch back to light mode via set_theme_preference and verify live update.
+    window.set_theme_preference("light")
+    assert window.active_theme == "light"
+    assert window.act_theme_light.isChecked() is True
+    assert AppSettings.load(settings_path).theme == "light"
+    light_html = window.lyrics_player.lyrics_view.active_line_html()
+    assert "#1d4ed8" in light_html
+    assert "#dbeafe" in light_html
+
+
+def test_accent_color_applies_live_and_persists(
+    qtbot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtGui import QColor
+    from PySide6.QtWidgets import (
+        QApplication,
+        QColorDialog,
+        QGridLayout,
+        QToolButton,
+    )
+
+    from lrcman.ui.styles import get_theme_palette
+
+    settings_path = tmp_path / "settings.json"
+    window = MainWindow(
+        Translator(language="en"),
+        search_service=LyricsSearchService(ProviderRegistry([_RecordingProvider()])),
+        settings=AppSettings(language="en", theme="light"),
+        settings_path=settings_path,
+        confirm_on_close=False,
+    )
+    qtbot.addWidget(window)
+    actions = window._accent_actions
+    assert actions["auto"].isChecked() is True
+
+    # Presets are icon-only swatches in rows of four, named by their tooltips.
+    swatches = window._accent_menu.findChildren(QToolButton, "accentSwatch")
+    assert len(swatches) == 8
+    assert all(
+        b.toolButtonStyle() == Qt.ToolButtonStyle.ToolButtonIconOnly for b in swatches
+    )
+    grid = swatches[0].parentWidget().layout()
+    assert isinstance(grid, QGridLayout) and grid.columnCount() == 4
+    teal_button = next(b for b in swatches if b.toolTip() == "Teal")
+
+    window._show_loaded_lyrics(
+        LyricsCandidate(provider_id="lrclib", candidate_id="1", title="T", artist="A"),
+        LyricsDocument(
+            sync_level=SyncLevel.WORD,
+            lines=(
+                LyricsLine(
+                    text="one two",
+                    start_ms=0,
+                    words=(
+                        LyricsWord(text="one ", start_ms=0, end_ms=500),
+                        LyricsWord(text="two", start_ms=500, end_ms=1000),
+                    ),
+                ),
+            ),
+        ),
+        track=None,
+    )
+    window.lyrics_player.seek_ms(600)
+
+    # Choosing a swatch applies it and closes the menu.
+    window.show()
+    qtbot.waitExposed(window)
+    window._accent_menu.popup(window.mapToGlobal(QPoint(20, 20)))
+    qtbot.mouseClick(teal_button, Qt.MouseButton.LeftButton)
+    assert window._accent_menu.isVisible() is False
+    assert actions["teal"].isChecked() is True
+    teal = get_theme_palette("light")
+    assert teal.accent != "#2563eb"
+    app = QApplication.instance()
+    assert isinstance(app, QApplication) and teal.accent in app.styleSheet()
+    assert teal.lyric_word_sung in window.lyrics_player.lyrics_view.active_line_html()
+    assert AppSettings.load(settings_path).accent_color == "teal"
+
+    # Cancelling the custom picker keeps the previous choice and check mark.
+    monkeypatch.setattr(QColorDialog, "getColor", lambda *_args: QColor())
+    actions["custom"].trigger()
+    assert actions["teal"].isChecked() is True
+    assert AppSettings.load(settings_path).accent_color == "teal"
+
+    monkeypatch.setattr(QColorDialog, "getColor", lambda *_args: QColor("#aa5500"))
+    actions["custom"].trigger()
+    assert actions["custom"].isChecked() is True
+    assert AppSettings.load(settings_path).accent_color == "#aa5500"
+
+
+def test_lyrics_player_preserves_seek_position_on_first_play_and_after_stop(
+    qtbot, tmp_path: Path
+) -> None:
+    import wave
+
+    from lrcman.ui.lyrics_preview import LyricsPlayerWidget
+
+    wav_path = tmp_path / "sample.wav"
+    with wave.open(str(wav_path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(22050)
+        wf.writeframes(b"\x00\x00" * (22050 * 5))
+
+    doc = LyricsDocument(
+        sync_level=SyncLevel.LINE,
+        lines=(
+            LyricsLine(text="First line", start_ms=500, end_ms=2000),
+            LyricsLine(text="Target line", start_ms=3000, end_ms=4500),
+        ),
+        source_provider="lrclib",
+    )
+
+    player = LyricsPlayerWidget(Translator(language="en"))
+    qtbot.addWidget(player)
+    player.volume_slider.setValue(0)
+    player.set_audio_path(wav_path, duration_ms=5000)
+    player.set_document(doc)
+
+    try:
+        # Click the second lyric line before playback has ever started.
+        player.lyrics_view.line_clicked.emit(3000)
+        assert player.position_ms == 3000
+        assert player.position_slider.value() == 3000
+        assert player.lyrics_view.active_line_index == 1
+
+        # First play must resume from 3000ms instead of resetting back to 0.
+        player.play()
+        qtbot.waitUntil(
+            lambda: player._pending_seek_ms is None and player.is_playing,
+            timeout=3000,
+        )
+        qtbot.wait(120)
+        assert player.position_ms >= 2900
+        assert player.position_slider.value() >= 2900
+        assert player.lyrics_view.active_line_index == 1
+
+        # After stop, seeking again and pressing play must also preserve the position.
+        player.stop()
+        assert player.position_ms == 0
+        player.lyrics_view.line_clicked.emit(2500)
+        assert player.position_ms == 2500
+        player.play()
+        qtbot.waitUntil(
+            lambda: player._pending_seek_ms is None and player.is_playing,
+            timeout=3000,
+        )
+        qtbot.wait(120)
+        assert player.position_ms >= 2400
+    finally:
+        player.release_media()
+
+
+def test_seek_slider_click_to_jump_and_drag_prioritizes_preview_without_flicker(
+    qtbot,
+) -> None:
+    from PySide6.QtCore import QPoint, Qt
+
+    from lrcman.ui.lyrics_preview import LyricsPlayerWidget
+
+    doc = LyricsDocument(
+        sync_level=SyncLevel.LINE,
+        lines=(
+            LyricsLine(text="Line 1", start_ms=0, end_ms=2000),
+            LyricsLine(text="Line 2", start_ms=3000, end_ms=5000),
+            LyricsLine(text="Line 3", start_ms=7000, end_ms=9000),
+        ),
+        source_provider="lrclib",
+    )
+
+    player = LyricsPlayerWidget(Translator(language="en"))
+    qtbot.addWidget(player)
+    player.resize(480, 320)
+    player.set_audio_path(None, duration_ms=10_000)
+    player.set_document(doc)
+    player.show()
+
+    # 1. Clicking directly on the seek bar groove jumps to that position.
+    slider = player.position_slider
+    press_count = 0
+    release_count = 0
+
+    def _on_press() -> None:
+        nonlocal press_count
+        press_count += 1
+
+    def _on_release() -> None:
+        nonlocal release_count
+        release_count += 1
+
+    slider.sliderPressed.connect(_on_press)
+    slider.sliderReleased.connect(_on_release)
+
+    target_x = int(slider.width() * 0.75)
+    target_pt = QPoint(target_x, slider.height() // 2)
+    qtbot.mouseClick(slider, Qt.MouseButton.LeftButton, pos=target_pt)
+    assert press_count == 1
+    assert release_count == 1
+    assert 6500 <= player.position_ms <= 8500
+    assert player.lyrics_view.active_line_index == 2
+
+    # 2. While playing near the start, dragging the slider holds lyrics preview
+    # strictly on the dragged position without flickering back on timer ticks.
+    player.seek_ms(500)
+    player.play()
+    assert player.is_playing is True
+    assert player.lyrics_view.active_line_index == 0
+
+    player._on_slider_pressed()
+    player.position_slider.setValue(7500)
+    player._on_slider_moved(7500)
+    assert player.lyrics_view.active_line_index == 2
+
+    # Simulate multiple playback timer ticks while still dragging.
+    for _ in range(5):
+        player._on_tick()
+        assert player.lyrics_view.active_line_index == 2
+        assert player.time_label.text().startswith("0:07")
+
+    # Releasing commits playback to the dragged position.
+    player._on_slider_released()
+    assert player.position_ms == 7500
+    assert player.lyrics_view.active_line_index == 2
+    player.stop()
+
+
+@pytest.mark.parametrize("word_wrap", [False, True])
+def test_clicking_word_seeks_to_word_start(qtbot, word_wrap: bool) -> None:
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtGui import QColor
+
+    from lrcman.ui.lyrics_preview import LyricsPlayerWidget
+    from lrcman.ui.styles import get_theme_palette
+
+    def _line(start: int) -> LyricsLine:
+        words = tuple(
+            LyricsWord(
+                text=f"word{i} ",
+                start_ms=start + 200 + i * 500,
+                end_ms=start + 700 + i * 500,
+            )
+            for i in range(12)
+        )
+        return LyricsLine(
+            text="".join(w.text for w in words).strip(),
+            start_ms=start,
+            end_ms=start + 7000,
+            words=words,
+            translation="Translation",
+        )
+
+    doc = LyricsDocument(
+        sync_level=SyncLevel.WORD,
+        lines=(_line(1000), _line(10_000)),
+        source_provider="lrclib",
+    )
+    player = LyricsPlayerWidget(Translator(language="en"), word_wrap=word_wrap)
+    qtbot.addWidget(player)
+    player.resize(420 if word_wrap else 1600, 500)
+    player.set_audio_path(None, duration_ms=30_000)
+    player.set_document(doc)
+    player.show()
+    qtbot.waitExposed(player)
+
+    highlight = QColor(get_theme_palette("light").lyric_word_current_bg).rgb()
+    card = player.lyrics_view._cards[0]
+    label = card.main_label
+    rows: set[int] = set()
+    for word in doc.lines[0].words:
+        # Locate the word from its rendered karaoke highlight, then click there.
+        player.seek_ms(word.start_ms)
+        qtbot.wait(5)
+        image = label.grab().toImage()
+        ratio = image.devicePixelRatio()
+        hits = [
+            (x, y)
+            for y in range(image.height())
+            for x in range(image.width())
+            if image.pixel(x, y) == highlight
+        ]
+        xs = [x for x, _ in hits]
+        ys = [y for _, y in hits]
+        center = QPoint(
+            int((min(xs) + max(xs)) / 2 / ratio),
+            int((min(ys) + max(ys)) / 2 / ratio),
+        )
+        rows.add(center.y())
+        player.seek_ms(1000)
+        qtbot.mouseClick(label, Qt.MouseButton.LeftButton, pos=center)
+        assert player.position_ms == word.start_ms
+    assert (len(rows) > 1) is word_wrap
+
+    # Words of an inactive line are clickable too.
+    other = player.lyrics_view._cards[1]
+    qtbot.mouseClick(
+        other.main_label,
+        Qt.MouseButton.LeftButton,
+        pos=QPoint(5, other.main_label.fontMetrics().height() // 2),
+    )
+    assert player.position_ms == 10_200
+
+    # Outside the words (timestamp, translation) the line start is used.
+    for target in (card._ts_label, card._tr_label):
+        player.seek_ms(5000)
+        qtbot.mouseClick(target, Qt.MouseButton.LeftButton, pos=QPoint(5, 5))
+        assert player.position_ms == 1000
+
+
+@pytest.mark.parametrize("mode", ["light", "dark"])
+def test_hovering_lyric_line_tints_the_whole_line(qtbot, mode: str) -> None:
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QHoverEvent
+    from PySide6.QtWidgets import QApplication
+
+    from lrcman.ui.lyrics_preview import LyricsPlayerWidget
+    from lrcman.ui.styles import get_theme_palette
+
+    player = LyricsPlayerWidget(Translator(language="en"), theme_mode=mode)
+    qtbot.addWidget(player)
+    player.resize(600, 320)
+    player.set_document(
+        LyricsDocument(
+            sync_level=SyncLevel.LINE,
+            lines=(
+                LyricsLine(text="Line 1", start_ms=1000, translation="T1"),
+                LyricsLine(text="Line 2", start_ms=2000, translation="T2"),
+            ),
+        )
+    )
+    player.show()
+    qtbot.waitExposed(player)
+    player.seek_ms(1000)
+    palette = get_theme_palette(mode)
+    active, other = player.lyrics_view._cards
+
+    def _colors(card) -> tuple[str, str]:
+        """Return colors in the card's empty area and its translation label."""
+        # Grab through the canvas because the card itself can be transparent.
+        content = player.lyrics_view.widget()
+        image = content.grab(card.geometry()).toImage()
+        ratio = image.devicePixelRatio()
+        label = card._tr_label.geometry()
+        return tuple(
+            image.pixelColor(int(x * ratio), int(y * ratio)).name()
+            for x, y in (
+                (card.width() - 4, card.height() // 2),
+                (label.right() - 4, label.center().y()),
+            )
+        )
+
+    def _hover(card, kind: QEvent.Type) -> None:
+        inside = kind == QEvent.Type.HoverEnter
+        card.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, inside)
+        pos = QPointF(5, 5) if inside else QPointF(-1, -1)
+        QApplication.sendEvent(card, QHoverEvent(kind, pos, pos, QPointF(-1, -1)))
+
+    assert palette.lyric_hover_bg not in (palette.lyric_active_bg, palette.bg)
+    assert _colors(other) == (palette.lyric_canvas_bg,) * 2
+    _hover(other, QEvent.Type.HoverEnter)
+    assert _colors(other) == (palette.lyric_hover_bg,) * 2
+    _hover(other, QEvent.Type.HoverLeave)
+    assert _colors(other) == (palette.lyric_canvas_bg,) * 2
+
+    # The line being sung keeps its stronger highlight.
+    _hover(active, QEvent.Type.HoverEnter)
+    assert _colors(active) == (palette.lyric_active_bg,) * 2
+
+
+def test_space_toggles_playback_when_lyrics_have_focus(qtbot) -> None:
+    from PySide6.QtCore import QPoint, Qt
+
+    from lrcman.ui.lyrics_preview import LyricsPlayerWidget
+
+    player = LyricsPlayerWidget(Translator(language="en"))
+    qtbot.addWidget(player)
+    player.resize(480, 320)
+    player.set_audio_path(None, duration_ms=10_000)
+    player.set_document(
+        LyricsDocument(
+            sync_level=SyncLevel.LINE,
+            lines=(LyricsLine(text="Line 1", start_ms=1000),),
+        )
+    )
+    player.show()
+    player.activateWindow()
+    qtbot.waitExposed(player)
+    player.play_pause_button.setFocus()
+
+    # Clicking a lyric line focuses the lyrics area.
+    view = player.lyrics_view
+    qtbot.mouseClick(
+        view._cards[0].main_label, Qt.MouseButton.LeftButton, pos=QPoint(5, 5)
+    )
+    qtbot.waitUntil(view.hasFocus)
+
+    qtbot.keyClick(view, Qt.Key.Key_Space)
+    assert player.is_playing is True
+    qtbot.keyClick(view, Qt.Key.Key_Space)
+    assert player.is_playing is False
+    assert player.position_ms >= 1000
+
+    # Space does nothing while there is nothing to play.
+    player.play_pause_button.setEnabled(False)
+    qtbot.keyClick(view, Qt.Key.Key_Space)
+    assert player.is_playing is False
+    player.play_pause_button.setEnabled(True)
+
+    # Modified Space is left to other handlers.
+    qtbot.keyClick(view, Qt.Key.Key_Space, Qt.KeyboardModifier.ControlModifier)
+    assert player.is_playing is False
 
 
 def test_duration_input_format_and_parse() -> None:

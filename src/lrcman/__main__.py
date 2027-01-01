@@ -15,7 +15,12 @@ from lrcman.core.logging_config import configure_logging, shutdown_logging
 from lrcman.core.settings import AppSettings
 from lrcman.i18n.translator import Translator, detect_system_language
 from lrcman.ui.main_window import MainWindow, load_app_icon
-from lrcman.ui.styles import APP_STYLESHEET
+from lrcman.ui.styles import (
+    apply_app_theme,
+    resolve_accent_color,
+    resolve_theme_mode,
+    set_accent_color,
+)
 
 
 def _configure_windows_app_id() -> None:
@@ -63,7 +68,8 @@ def main(argv: list[str] | None = None) -> int:
         app.setApplicationVersion(__version__)
         app.setApplicationDisplayName(f"LrcMan v{__version__}")
         app.setWindowIcon(load_app_icon())
-        app.setStyleSheet(APP_STYLESHEET)
+        set_accent_color(resolve_accent_color(settings.accent_color, app))
+        apply_app_theme(app, resolve_theme_mode(settings.theme, app))
 
         language = (
             detect_system_language()

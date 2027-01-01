@@ -19,14 +19,19 @@ from PySide6.QtGui import (
     QIcon,
     QKeySequence,
     QPainter,
+    QPen,
     QPixmap,
+    QShowEvent,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
+    QColorDialog,
     QComboBox,
     QFileDialog,
-    QGroupBox,
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -36,14 +41,16 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QStatusBar,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
-    QToolBar,
+    QToolButton,
     QVBoxLayout,
     QWidget,
+    QWidgetAction,
 )
 
 from lrcman import __version__
@@ -60,7 +67,11 @@ from lrcman.core.models import (
     SyncLevel,
     TrackQuery,
 )
-from lrcman.core.settings import AppSettings
+from lrcman.core.settings import (
+    ACCENT_PRESETS,
+    AppSettings,
+    normalize_accent_preference,
+)
 from lrcman.i18n.translator import Translator, detect_system_language
 from lrcman.services.audio_metadata import (
     AudioMetadataError,
@@ -82,12 +93,23 @@ from lrcman.services.lyrics_search import (
     create_default_lyrics_service,
 )
 from lrcman.ui.editor_dialog import LyricsEditorDialog
+from lrcman.ui.icons import make_mono_icon
 from lrcman.ui.log_dialog import DebugLogDialog
 from lrcman.ui.lyrics_preview import LyricsPlayerWidget
 from lrcman.ui.search_dialog import (
     LyricsSearchDialog,
     StructuredQueryState,
     format_duration_text,
+)
+from lrcman.ui.styles import (
+    ThemeMode,
+    apply_app_theme,
+    apply_window_titlebar_theme,
+    contrast_ratio,
+    get_theme_palette,
+    resolve_accent_color,
+    resolve_theme_mode,
+    set_accent_color,
 )
 from lrcman.ui.workers import BatchSearchWorker
 
@@ -171,17 +193,19 @@ class MainWindow(QMainWindow):
         self._editor_dialog: LyricsEditorDialog | None = None
         self._log_dialog: DebugLogDialog | None = None
         self._status_icons: dict[str, QIcon] = {}
+        self._active_theme: ThemeMode = resolve_theme_mode(self._settings.theme)
 
         self.setAcceptDrops(True)
         self.setWindowIcon(load_app_icon())
-        self.resize(1120, 740)
+        self.resize(1160, 740)
         self.setMinimumSize(820, 520)
 
         self._build_actions()
-        self._build_menus_and_toolbar()
+        self._build_menus()
         self._build_central_ui()
         self._build_status_bar()
         self._apply_settings_to_controls()
+        self._apply_theme(self._active_theme)
         self.retranslate_ui()
         self._update_action_states()
 
@@ -207,6 +231,146 @@ class MainWindow(QMainWindow):
     def editor_dialog(self) -> LyricsEditorDialog | None:
         """Return the active LyricsEditorDialog instance, if open."""
         return self._editor_dialog
+
+    @property
+    def active_theme(self) -> ThemeMode:
+        """Return the currently resolved theme mode ('light' or 'dark')."""
+        return self._active_theme
+
+    def set_theme_preference(self, preference: str) -> None:
+        """Switch UI theme ('auto', 'light', or 'dark'), apply live, and persist."""
+        if preference not in ("auto", "light", "dark"):
+            preference = "auto"
+        self._settings.theme = preference
+        self._active_theme = resolve_theme_mode(preference)
+        self._sync_theme_menu_checks()
+        self._apply_theme(self._active_theme)
+        self._save_settings()
+
+    def toggle_theme(self) -> None:
+        """Toggle between light and dark themes directly."""
+        next_mode = "light" if self._active_theme == "dark" else "dark"
+        self.set_theme_preference(next_mode)
+
+    def _sync_theme_menu_checks(self) -> None:
+        pref = self._settings.theme
+        self.act_theme_auto.setChecked(pref == "auto")
+        self.act_theme_light.setChecked(pref == "light")
+        self.act_theme_dark.setChecked(pref == "dark")
+
+    def set_accent_preference(self, preference: str) -> None:
+        """Switch accent ('auto', a preset id, or '#rrggbb'), apply live, and persist."""
+        self._settings.accent_color = normalize_accent_preference(preference)
+        self._sync_accent_menu()
+        self._apply_theme(self._active_theme)
+        self._save_settings()
+
+    def _choose_custom_accent(self) -> None:
+        color = QColorDialog.getColor(
+            QColor(resolve_accent_color(self._settings.accent_color)),
+            self,
+            self._t("accent.custom.title"),
+        )
+        if color.isValid():
+            self.set_accent_preference(color.name())
+        else:
+            # The menu already moved the check mark to the custom entry.
+            self._sync_accent_menu()
+
+    def _sync_accent_menu(self) -> None:
+        pref = self._settings.accent_color
+        is_custom = pref.startswith("#")
+        self._accent_actions["custom" if is_custom else pref].setChecked(True)
+        for key, action in self._accent_actions.items():
+            if key != "custom":
+                action.setIcon(self._accent_swatch(resolve_accent_color(key)))
+            elif is_custom:
+                action.setIcon(self._accent_swatch(pref))
+            else:
+                action.setIcon(QIcon())
+
+    def _accent_swatch(self, color: str) -> QIcon:
+        """Return a round swatch icon, with a check mark for the checked state."""
+        icon = QIcon()
+        for state in (QIcon.State.Off, QIcon.State.On):
+            pixmap = QPixmap(32, 32)
+            pixmap.setDevicePixelRatio(2.0)
+            pixmap.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(pixmap)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(color))
+            painter.drawEllipse(1, 1, 14, 14)
+            if state == QIcon.State.On:
+                mark = max(
+                    ("#ffffff", "#000000"), key=lambda c: contrast_ratio(c, color)
+                )
+                pen = QPen(QColor(mark), 1.8)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+                painter.setPen(pen)
+                painter.drawPolyline([QPoint(5, 8), QPoint(7, 10), QPoint(11, 6)])
+            painter.end()
+            icon.addPixmap(pixmap, QIcon.Mode.Normal, state)
+        return icon
+
+    def _apply_theme(self, mode: ThemeMode) -> None:
+        """Apply the theme mode and accent color to the app and child dialogs."""
+        set_accent_color(resolve_accent_color(self._settings.accent_color))
+        app = QApplication.instance()
+        if isinstance(app, QApplication):
+            apply_app_theme(app, mode)
+        apply_window_titlebar_theme(self, mode)
+
+        palette = get_theme_palette(mode)
+        icon_color = palette.text_muted
+        disabled_color = palette.text_faint
+
+        self.act_add_files.setIcon(
+            make_mono_icon("add_files", color=icon_color, disabled_color=disabled_color)
+        )
+        self.act_add_folder.setIcon(
+            make_mono_icon("add_folder", color=icon_color, disabled_color=disabled_color)
+        )
+        self.act_search_selected.setIcon(
+            make_mono_icon("search", color=icon_color, disabled_color=disabled_color)
+        )
+        self.act_search_all.setIcon(
+            make_mono_icon("search_all", color=icon_color, disabled_color=disabled_color)
+        )
+        self.act_load_existing.setIcon(
+            make_mono_icon(
+                "load_existing", color=icon_color, disabled_color=disabled_color
+            )
+        )
+        self.act_load_lyrics_file.setIcon(
+            make_mono_icon("load_file", color=icon_color, disabled_color=disabled_color)
+        )
+        self.act_remove_selected.setIcon(
+            make_mono_icon("remove", color=icon_color, disabled_color=disabled_color)
+        )
+        self.theme_toggle_button.setIcon(
+            make_mono_icon(
+                "sun" if mode == "dark" else "moon",
+                color=icon_color,
+                disabled_color=disabled_color,
+            )
+        )
+        self.rail_settings_button.setIcon(
+            make_mono_icon("settings", color=icon_color, disabled_color=disabled_color)
+        )
+
+        self.lyrics_player.apply_theme(mode)
+        if self._search_dialog is not None:
+            self._search_dialog.apply_theme(mode)
+        if self._editor_dialog is not None:
+            self._editor_dialog.apply_theme(mode)
+        if self._log_dialog is not None:
+            self._log_dialog.apply_theme(mode)
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        apply_window_titlebar_theme(self, self._active_theme)
 
     def open_editor_dialog(self) -> LyricsEditorDialog | None:
         """Open the separate Lyrics Editor window for the current or existing lyrics."""
@@ -249,6 +413,7 @@ class MainWindow(QMainWindow):
             title=title,
             artist=artist,
             album=album,
+            theme_mode=self._active_theme,
             parent=self,
         )
         dialog.lyrics_saved.connect(self._on_editor_lyrics_saved)
@@ -342,6 +507,7 @@ class MainWindow(QMainWindow):
             self._log_dialog = DebugLogDialog(
                 self._translator,
                 log_file_fn=self._resolve_log_file,
+                theme_mode=self._active_theme,
                 parent=self,
             )
             self._log_dialog.finished.connect(self._on_log_dialog_closed)
@@ -430,6 +596,7 @@ class MainWindow(QMainWindow):
             initial_structured=initial_structured,
             initial_free_text=initial_free,
             cached_response=cached_response,
+            theme_mode=self._active_theme,
             parent=self,
         )
         dialog.lyrics_loaded.connect(self._on_dialog_lyrics_loaded)
@@ -460,6 +627,11 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(self._t("app.title", version=__version__))
 
         self._file_menu.setTitle(self._t("menu.file"))
+        self._view_menu.setTitle(self._t("menu.view"))
+        self._theme_menu.setTitle(self._t("menu.theme"))
+        self._accent_menu.setTitle(self._t("menu.accent"))
+        for key, action in self._accent_actions.items():
+            action.setText(self._t(f"accent.{key}"))
         self._providers_menu.setTitle(self._t("menu.providers"))
         self._language_menu.setTitle(self._t("menu.language"))
         self._debug_menu.setTitle(self._t("menu.debug"))
@@ -473,6 +645,12 @@ class MainWindow(QMainWindow):
         self.act_remove_selected.setText(self._t("action.remove_selected"))
         self.act_clear_tracks.setText(self._t("action.clear_tracks"))
         self.act_exit.setText(self._t("action.exit"))
+
+        self.act_theme_auto.setText(self._t("theme.auto"))
+        self.act_theme_light.setText(self._t("theme.light"))
+        self.act_theme_dark.setText(self._t("theme.dark"))
+        self.theme_toggle_button.setToolTip(self._t("action.toggle_theme"))
+        self.rail_settings_button.setToolTip(self._t("rail.settings"))
 
         self.act_debug_logging.setText(self._t("action.debug_logging"))
         self.act_view_debug_log.setText(self._t("action.view_debug_log"))
@@ -489,8 +667,9 @@ class MainWindow(QMainWindow):
             if action is not None:
                 action.setText(self._t(provider.display_name_key))
 
-        self._tracks_group.setTitle(self._t("section.tracks"))
-        self._preview_group.setTitle(self._t("section.preview"))
+        self._tracks_title_label.setText(self._t("section.tracks"))
+        self._preview_title_label.setText(self._t("section.preview"))
+        self._update_tracks_summary()
 
         self.tracks_table.setHorizontalHeaderLabels(
             [
@@ -537,7 +716,7 @@ class MainWindow(QMainWindow):
         )
 
         self.lyrics_player.retranslate_ui()
-        self.existing_text.setPlaceholderText(self._t("placeholder.no_existing"))
+        self._update_existing_placeholder()
 
         self._update_loaded_source_label()
         self._refresh_all_track_statuses()
@@ -612,6 +791,40 @@ class MainWindow(QMainWindow):
         for act in (self.act_lang_auto, self.act_lang_en, self.act_lang_ko):
             self._lang_group.addAction(act)
 
+        self._theme_group = QActionGroup(self)
+        self._theme_group.setExclusive(True)
+
+        self.act_theme_auto = QAction(self, checkable=True)
+        self.act_theme_light = QAction(self, checkable=True)
+        self.act_theme_dark = QAction(self, checkable=True)
+
+        self.act_theme_auto.triggered.connect(
+            lambda: self.set_theme_preference("auto")
+        )
+        self.act_theme_light.triggered.connect(
+            lambda: self.set_theme_preference("light")
+        )
+        self.act_theme_dark.triggered.connect(
+            lambda: self.set_theme_preference("dark")
+        )
+
+        for act in (self.act_theme_auto, self.act_theme_light, self.act_theme_dark):
+            self._theme_group.addAction(act)
+
+        self._accent_group = QActionGroup(self)
+        self._accent_group.setExclusive(True)
+        self._accent_actions: dict[str, QAction] = {}
+        for key in ("auto", *ACCENT_PRESETS, "custom"):
+            action = QAction(self, checkable=True)
+            if key == "custom":
+                action.triggered.connect(self._choose_custom_accent)
+            else:
+                action.triggered.connect(
+                    lambda _checked=False, pref=key: self.set_accent_preference(pref)
+                )
+            self._accent_group.addAction(action)
+            self._accent_actions[key] = action
+
         self.act_debug_logging = QAction(self, checkable=True)
         self.act_debug_logging.toggled.connect(self._on_debug_logging_toggled)
 
@@ -621,7 +834,7 @@ class MainWindow(QMainWindow):
         self.act_open_log_folder = QAction(self)
         self.act_open_log_folder.triggered.connect(self.open_log_folder)
 
-    def _build_menus_and_toolbar(self) -> None:
+    def _build_menus(self) -> None:
         menu_bar = self.menuBar()
         self._file_menu = menu_bar.addMenu("")
         self._file_menu.addAction(self.act_add_files)
@@ -636,6 +849,18 @@ class MainWindow(QMainWindow):
         self._file_menu.addAction(self.act_clear_tracks)
         self._file_menu.addSeparator()
         self._file_menu.addAction(self.act_exit)
+
+        self._view_menu = menu_bar.addMenu("")
+        self._theme_menu = self._view_menu.addMenu("")
+        self._theme_menu.addAction(self.act_theme_auto)
+        self._theme_menu.addAction(self.act_theme_light)
+        self._theme_menu.addAction(self.act_theme_dark)
+        self._accent_menu = self._view_menu.addMenu("")
+        self._accent_menu.addAction(self._accent_actions["auto"])
+        self._accent_menu.addSeparator()
+        self._accent_menu.addAction(self._build_accent_grid_action())
+        self._accent_menu.addSeparator()
+        self._accent_menu.addAction(self._accent_actions["custom"])
 
         self._providers_menu = menu_bar.addMenu("")
         for provider in self._search_service.registry.list_providers(
@@ -658,26 +883,122 @@ class MainWindow(QMainWindow):
         self._debug_menu.addAction(self.act_view_debug_log)
         self._debug_menu.addAction(self.act_open_log_folder)
 
-        toolbar = QToolBar(self)
-        toolbar.setMovable(False)
-        toolbar.addAction(self.act_add_files)
-        toolbar.addAction(self.act_add_folder)
-        toolbar.addSeparator()
-        toolbar.addAction(self.act_search_selected)
-        toolbar.addAction(self.act_search_all)
-        toolbar.addSeparator()
-        toolbar.addAction(self.act_remove_selected)
-        toolbar.addAction(self.act_clear_tracks)
-        self.addToolBar(toolbar)
+    def _build_accent_grid_action(self) -> QWidgetAction:
+        """Return a menu entry showing the accent presets as a grid of swatches."""
+        columns = 4
+        container = QWidget(self._accent_menu)
+        grid = QGridLayout(container)
+        grid.setContentsMargins(4, 2, 4, 2)
+        grid.setSpacing(4)
+        for idx, key in enumerate(ACCENT_PRESETS):
+            # The default action supplies the icon, and its text as the tooltip.
+            button = QToolButton(container)
+            button.setObjectName("accentSwatch")
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+            button.setIconSize(QSize(16, 16))
+            button.setFixedSize(32, 28)
+            button.setDefaultAction(self._accent_actions[key])
+            button.clicked.connect(self._close_open_menus)
+            grid.addWidget(button, idx // columns, idx % columns)
+        grid_action = QWidgetAction(self._accent_menu)
+        grid_action.setDefaultWidget(container)
+        return grid_action
+
+    @staticmethod
+    def _close_open_menus() -> None:
+        """Close the whole menu chain, as choosing a regular menu entry does."""
+        while isinstance(popup := QApplication.activePopupWidget(), QMenu):
+            if not popup.close():
+                break
+
+    def _make_rail_button(self, action: QAction | None = None) -> QToolButton:
+        btn = QToolButton(self)
+        btn.setObjectName("railButton")
+        btn.setFixedSize(32, 32)
+        btn.setIconSize(QSize(18, 18))
+        btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        if action is not None:
+            btn.setDefaultAction(action)
+        return btn
+
+    def _make_rail_separator(self) -> QFrame:
+        sep = QFrame(self)
+        sep.setObjectName("railSeparator")
+        sep.setFixedWidth(22)
+        return sep
+
+    def _build_nav_rail(self) -> QFrame:
+        rail = QFrame(self)
+        rail.setObjectName("navRail")
+        rail.setFixedWidth(46)
+
+        rail_layout = QVBoxLayout(rail)
+        rail_layout.setContentsMargins(7, 10, 7, 10)
+        rail_layout.setSpacing(6)
+        rail_layout.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter)
+
+        rail_layout.addWidget(self._make_rail_button(self.act_add_files))
+        rail_layout.addWidget(self._make_rail_button(self.act_add_folder))
+        rail_layout.addWidget(self._make_rail_separator(), alignment=Qt.AlignmentFlag.AlignHCenter)
+        rail_layout.addWidget(self._make_rail_button(self.act_search_selected))
+        rail_layout.addWidget(self._make_rail_button(self.act_search_all))
+        rail_layout.addWidget(self._make_rail_separator(), alignment=Qt.AlignmentFlag.AlignHCenter)
+        rail_layout.addWidget(self._make_rail_button(self.act_load_existing))
+        rail_layout.addWidget(self._make_rail_button(self.act_load_lyrics_file))
+        rail_layout.addWidget(self._make_rail_button(self.act_remove_selected))
+        rail_layout.addStretch(1)
+
+        self.theme_toggle_button = self._make_rail_button()
+        self.theme_toggle_button.clicked.connect(self.toggle_theme)
+        rail_layout.addWidget(self.theme_toggle_button)
+
+        self.rail_settings_button = self._make_rail_button()
+        self.rail_settings_button.clicked.connect(self._on_rail_settings_clicked)
+        rail_layout.addWidget(self.rail_settings_button)
+
+        return rail
+
+    def _on_rail_settings_clicked(self) -> None:
+        menu = QMenu(self)
+        menu.addMenu(self._theme_menu)
+        menu.addMenu(self._accent_menu)
+        menu.addMenu(self._providers_menu)
+        menu.addMenu(self._language_menu)
+        menu.addSeparator()
+        menu.addMenu(self._debug_menu)
+        pos = self.rail_settings_button.mapToGlobal(
+            QPoint(self.rail_settings_button.width() + 4, 0)
+        )
+        menu.exec(pos)
 
     def _build_central_ui(self) -> None:
         splitter = QSplitter(Qt.Orientation.Horizontal, self)
         splitter.setChildrenCollapsible(False)
+        splitter.setHandleWidth(1)
 
         # Left pane: loaded audio tracks (double-click to open Lyrics Search window)
-        self._tracks_group = QGroupBox(self)
-        tracks_layout = QVBoxLayout(self._tracks_group)
-        self.tracks_table = QTableWidget(0, 5, self)
+        tracks_pane = QWidget(self)
+        tracks_layout = QVBoxLayout(tracks_pane)
+        tracks_layout.setContentsMargins(0, 0, 0, 0)
+        tracks_layout.setSpacing(0)
+
+        tracks_header_bar = QFrame(tracks_pane)
+        tracks_header_bar.setObjectName("paneHeader")
+        tracks_header_bar.setFixedHeight(36)
+        tracks_header_layout = QHBoxLayout(tracks_header_bar)
+        tracks_header_layout.setContentsMargins(12, 0, 12, 0)
+        tracks_header_layout.setSpacing(8)
+        self._tracks_title_label = QLabel(tracks_header_bar)
+        self._tracks_title_label.setObjectName("paneTitle")
+        self._tracks_summary_label = QLabel(tracks_header_bar)
+        self._tracks_summary_label.setObjectName("paneMeta")
+        tracks_header_layout.addWidget(self._tracks_title_label)
+        tracks_header_layout.addStretch(1)
+        tracks_header_layout.addWidget(self._tracks_summary_label)
+        tracks_layout.addWidget(tracks_header_bar)
+
+        self.tracks_table = QTableWidget(0, 5, tracks_pane)
+        self.tracks_table.setShowGrid(False)
         self.tracks_table.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows
         )
@@ -695,8 +1016,10 @@ class MainWindow(QMainWindow):
         )
         self.tracks_table.addAction(self.act_remove_selected)
         self.tracks_table.verticalHeader().setVisible(False)
+        self.tracks_table.verticalHeader().setDefaultSectionSize(32)
         self.tracks_table.setIconSize(QSize(10, 10))
         tracks_header = self.tracks_table.horizontalHeader()
+        tracks_header.setHighlightSections(False)
         tracks_header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         tracks_header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
         tracks_header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
@@ -711,27 +1034,47 @@ class MainWindow(QMainWindow):
         self.tracks_table.setColumnWidth(4, status_col_width)
         self.tracks_table.itemSelectionChanged.connect(self._on_track_selected)
         self.tracks_table.cellDoubleClicked.connect(self._on_track_double_clicked)
-        tracks_layout.addWidget(self.tracks_table)
-        splitter.addWidget(self._tracks_group)
+        tracks_layout.addWidget(self.tracks_table, stretch=1)
+        splitter.addWidget(tracks_pane)
 
         # Right pane: loaded lyrics preview and apply controls
-        self._preview_group = QGroupBox(self)
-        preview_layout = QVBoxLayout(self._preview_group)
+        preview_pane = QWidget(self)
+        preview_layout = QVBoxLayout(preview_pane)
+        preview_layout.setContentsMargins(0, 0, 0, 0)
+        preview_layout.setSpacing(0)
 
-        preview_toolbar = QHBoxLayout()
-        self.loaded_source_label = QLabel(self)
+        preview_header_bar = QFrame(preview_pane)
+        preview_header_bar.setObjectName("paneHeader")
+        preview_header_bar.setFixedHeight(36)
+        preview_header_layout = QHBoxLayout(preview_header_bar)
+        preview_header_layout.setContentsMargins(12, 0, 12, 0)
+        preview_header_layout.setSpacing(8)
+
+        self._preview_title_label = QLabel(preview_header_bar)
+        self._preview_title_label.setObjectName("paneTitle")
+        self.loaded_source_label = QLabel(preview_header_bar)
+        self.loaded_source_label.setObjectName("sourceBadge")
+        self.loaded_source_label.setSizePolicy(
+            QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed
+        )
         self.loaded_source_label.setVisible(False)
-        self.word_wrap_checkbox = QCheckBox(self)
+        self.word_wrap_checkbox = QCheckBox(preview_header_bar)
         self.word_wrap_checkbox.toggled.connect(self._on_word_wrap_toggled)
-        preview_toolbar.addWidget(self.loaded_source_label)
-        preview_toolbar.addStretch(1)
-        preview_toolbar.addWidget(self.word_wrap_checkbox)
-        preview_layout.addLayout(preview_toolbar)
 
-        self.preview_tabs = QTabWidget(self)
+        preview_header_layout.addWidget(self._preview_title_label)
+        preview_header_layout.addWidget(
+            self.loaded_source_label, alignment=Qt.AlignmentFlag.AlignVCenter
+        )
+        preview_header_layout.addStretch(1)
+        preview_header_layout.addWidget(self.word_wrap_checkbox)
+        preview_layout.addWidget(preview_header_bar)
+
+        self.preview_tabs = QTabWidget(preview_pane)
+        self.preview_tabs.setDocumentMode(True)
         self.lyrics_player = LyricsPlayerWidget(
             self._translator,
             word_wrap=self._settings.preview_word_wrap,
+            theme_mode=self._active_theme,
             parent=self,
         )
         self.lrc_text = QPlainTextEdit(self)
@@ -755,11 +1098,17 @@ class MainWindow(QMainWindow):
         self.preview_tabs.addTab(self.existing_text, "")
         preview_layout.addWidget(self.preview_tabs, stretch=1)
 
-        apply_controls = QVBoxLayout()
+        apply_footer = QFrame(preview_pane)
+        apply_footer.setObjectName("applyFooter")
+        apply_controls = QVBoxLayout(apply_footer)
+        apply_controls.setContentsMargins(12, 8, 12, 10)
+        apply_controls.setSpacing(6)
 
         sidecar_row = QHBoxLayout()
-        self.sidecar_checkbox = QCheckBox(self)
-        self.sidecar_format_combo = QComboBox(self)
+        sidecar_row.setSpacing(8)
+        self.sidecar_checkbox = QCheckBox(apply_footer)
+        self.sidecar_format_combo = QComboBox(apply_footer)
+        self.sidecar_format_combo.setMinimumWidth(160)
         for value in ("auto", "ttml", "elrc", "lrc"):
             self.sidecar_format_combo.addItem("", value)
         self.sidecar_checkbox.toggled.connect(self._on_apply_options_changed)
@@ -771,8 +1120,10 @@ class MainWindow(QMainWindow):
         sidecar_row.addWidget(self.sidecar_format_combo)
 
         embed_row = QHBoxLayout()
-        self.embed_checkbox = QCheckBox(self)
-        self.embed_format_combo = QComboBox(self)
+        embed_row.setSpacing(8)
+        self.embed_checkbox = QCheckBox(apply_footer)
+        self.embed_format_combo = QComboBox(apply_footer)
+        self.embed_format_combo.setMinimumWidth(160)
         for value in ("auto", "elrc", "lrc", "plain"):
             self.embed_format_combo.addItem("", value)
         self.embed_checkbox.toggled.connect(self._on_apply_options_changed)
@@ -784,18 +1135,19 @@ class MainWindow(QMainWindow):
         embed_row.addWidget(self.embed_format_combo)
 
         apply_btn_row = QHBoxLayout()
-        self.load_existing_button = QPushButton(self)
+        apply_btn_row.setSpacing(6)
+        self.load_existing_button = QPushButton(apply_footer)
         self.load_existing_button.clicked.connect(
             self.load_existing_lyrics_for_selected
         )
-        self.load_file_button = QPushButton(self)
+        self.load_file_button = QPushButton(apply_footer)
         self.load_file_button.clicked.connect(self._on_load_lyrics_file_clicked)
         apply_btn_row.addWidget(self.load_existing_button)
         apply_btn_row.addWidget(self.load_file_button)
         apply_btn_row.addStretch(1)
-        self.edit_lyrics_button = QPushButton(self)
+        self.edit_lyrics_button = QPushButton(apply_footer)
         self.edit_lyrics_button.clicked.connect(self.open_editor_dialog)
-        self.apply_button = QPushButton(self)
+        self.apply_button = QPushButton(apply_footer)
         self.apply_button.setObjectName("primaryButton")
         self.apply_button.clicked.connect(self.apply_current_lyrics)
         apply_btn_row.addWidget(self.edit_lyrics_button)
@@ -804,15 +1156,18 @@ class MainWindow(QMainWindow):
         apply_controls.addLayout(sidecar_row)
         apply_controls.addLayout(embed_row)
         apply_controls.addLayout(apply_btn_row)
-        preview_layout.addLayout(apply_controls)
+        preview_layout.addWidget(apply_footer)
 
-        splitter.addWidget(self._preview_group)
-        splitter.setSizes([540, 560])
+        splitter.addWidget(preview_pane)
+        splitter.setSizes([520, 580])
 
         container = QWidget(self)
-        root_layout = QVBoxLayout(container)
-        root_layout.setContentsMargins(8, 6, 8, 6)
-        root_layout.addWidget(splitter)
+        root_layout = QHBoxLayout(container)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
+        self.nav_rail = self._build_nav_rail()
+        root_layout.addWidget(self.nav_rail)
+        root_layout.addWidget(splitter, stretch=1)
         self.setCentralWidget(container)
 
     def _build_status_bar(self) -> None:
@@ -834,6 +1189,9 @@ class MainWindow(QMainWindow):
             self.act_lang_ko.setChecked(True)
         else:
             self.act_lang_auto.setChecked(True)
+
+        self._sync_theme_menu_checks()
+        self._sync_accent_menu()
 
         enabled_set = set(self._settings.enabled_providers)
         for pid, action in self._provider_actions.items():
@@ -1088,6 +1446,7 @@ class MainWindow(QMainWindow):
             target_track = self._selected_track()
 
         self._show_loaded_lyrics(candidate, doc, track=target_track)
+        self.preview_tabs.setCurrentWidget(self.lyrics_player)
         self._set_status(
             self._t(
                 "status.loaded_lyrics",
@@ -1614,10 +1973,28 @@ class MainWindow(QMainWindow):
         self.tracks_table.setItem(
             row, 4, self._make_status_item(self._tracks[row])
         )
+        self._update_tracks_summary()
 
     def _refresh_all_track_statuses(self) -> None:
         for track in self._tracks:
             self._refresh_track_row_status(track.path)
+        self._update_tracks_summary()
+
+    def _update_tracks_summary(self) -> None:
+        total = len(self._tracks)
+        applied = sum(
+            1
+            for track in self._tracks
+            if track.has_embedded_lyrics
+            or bool(track.sidecar_paths)
+            or (
+                self._track_status_override.get(track.path, ("", {}))[0]
+                == "status.track.applied"
+            )
+        )
+        self._tracks_summary_label.setText(
+            self._t("tracks.summary", total=total, applied=applied)
+        )
 
     def _get_status_icon(self, color_hex: str) -> QIcon:
         icon = self._status_icons.get(color_hex)
@@ -1693,7 +2070,17 @@ class MainWindow(QMainWindow):
             return "S", "#0d9488", self._t("status.track.sidecar", ext=exts)
         return "-", "#94a3b8", self._t("status.track.none")
 
+    def _update_existing_placeholder(self) -> None:
+        """Distinguish "no track selected" from "selected track has no lyrics"."""
+        # The current row can outlive the selection (e.g. Ctrl+click deselect),
+        # so check the highlighted rows rather than _selected_track().
+        has_selection = self.tracks_table.selectionModel().hasSelection()
+        key = "placeholder.no_existing" if has_selection else "placeholder.no_track"
+        self.existing_text.setPlaceholderText(self._t(key))
+
     def _update_action_states(self) -> None:
+        self._update_tracks_summary()
+        self._update_existing_placeholder()
         has_tracks = len(self._tracks) > 0
         selected_track = self._selected_track()
         has_selected_track = selected_track is not None

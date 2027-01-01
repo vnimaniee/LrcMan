@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 
 from PySide6.QtCore import Qt, QThreadPool, Signal
-from PySide6.QtGui import QCloseEvent
+from PySide6.QtGui import QCloseEvent, QShowEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -46,6 +46,7 @@ from lrcman.services.lyrics_search import (
     SearchResponse,
 )
 from lrcman.ui.lyrics_preview import LyricsPlayerWidget
+from lrcman.ui.styles import apply_window_titlebar_theme
 from lrcman.ui.workers import FetchCandidateWorker, SearchWorker
 
 _DURATION_CLOCK_RE = re.compile(
@@ -201,6 +202,7 @@ class LyricsSearchDialog(QDialog):
         initial_structured: StructuredQueryState | None = None,
         initial_free_text: str | None = None,
         cached_response: SearchResponse | None = None,
+        theme_mode: str = "light",
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -212,6 +214,7 @@ class LyricsSearchDialog(QDialog):
         self._enabled_providers_fn = enabled_providers_fn
         self._save_settings_fn = save_settings_fn
         self._track = track
+        self._theme_mode = theme_mode
 
         self._thread_pool = QThreadPool.globalInstance()
         self._active_workers: list[object] = []
@@ -257,6 +260,16 @@ class LyricsSearchDialog(QDialog):
     def set_word_wrap(self, enabled: bool) -> None:
         """Sync preview word wrap mode with the main window setting."""
         self.lyrics_player.set_word_wrap(enabled)
+
+    def apply_theme(self, theme_mode: str) -> None:
+        """Apply active light or dark theme to the dialog and embedded player."""
+        self._theme_mode = theme_mode
+        apply_window_titlebar_theme(self, theme_mode)
+        self.lyrics_player.apply_theme(theme_mode)
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        apply_window_titlebar_theme(self, self._theme_mode)
 
     def retranslate_ui(self) -> None:
         """Apply active translator strings across all dialog widgets."""
@@ -398,6 +411,8 @@ class LyricsSearchDialog(QDialog):
         splitter.setChildrenCollapsible(False)
 
         self.candidates_table = QTableWidget(0, 5, self)
+        self.candidates_table.setObjectName("borderedTable")
+        self.candidates_table.setShowGrid(False)
         self.candidates_table.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows
         )
@@ -408,7 +423,9 @@ class LyricsSearchDialog(QDialog):
             QAbstractItemView.EditTrigger.NoEditTriggers
         )
         self.candidates_table.verticalHeader().setVisible(False)
+        self.candidates_table.verticalHeader().setDefaultSectionSize(30)
         cand_header = self.candidates_table.horizontalHeader()
+        cand_header.setHighlightSections(False)
         cand_header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         cand_header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         cand_header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
@@ -425,6 +442,7 @@ class LyricsSearchDialog(QDialog):
         self.lyrics_player = LyricsPlayerWidget(
             self._translator,
             word_wrap=self._settings.preview_word_wrap,
+            theme_mode=self._theme_mode,
             parent=self,
         )
         self.lyrics_preview = self.lyrics_player.lyrics_view
@@ -433,6 +451,7 @@ class LyricsSearchDialog(QDialog):
 
         bottom_row = QHBoxLayout()
         self.status_label = QLabel(self)
+        self.status_label.setObjectName("mutedLabel")
         self.progress_bar = QProgressBar(self)
         self.progress_bar.setFixedWidth(140)
         self.progress_bar.setMaximumHeight(14)

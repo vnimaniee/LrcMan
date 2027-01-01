@@ -6,16 +6,16 @@
 
 ## 1. 프로젝트 개요
 
-- **앱 표시 이름 / 실행 파일명**: `LrcMan` (`dist/LrcMan.exe`)
-- **패키지명**: `lrcman` (`src/lrcman`, `.venv`에 editable 설치)
+- **앱 표시 이름 / 실행 파일명**: `LrcMan` (창 제목 `LrcMan v{version}`, 빌드 산출물 `dist/LrcMan-v<version>.exe`)
+- **패키지명 / 버전 기준점**: `lrcman` (`src/lrcman`, `.venv`에 editable 설치). 버전은 `src/lrcman/__init__.py`의 `__version__`을 단일 기준점으로 사용하며 `pyproject.toml`(`dynamic = ["version"]`), 창 제목, `lrcman.spec` 실행 파일명이 모두 자동 연동된다.
 - **목적**: 음악 파일의 가사를 **탐색(Search/Discover)**, **확인(Preview/Verify)**, **편집(Edit)**, **적용(Apply)**하는 데스크톱 GUI 툴.
 - **주요 워크플로우**:
   1. 오디오 파일 또는 디렉토리 불러오기, 메타데이터/기존 가사 상태 확인(컴팩트 아이콘 배지 + 툴팁), 개별/다중 항목 삭제
   2. 가사 불러오기:
      - 트랙 더블클릭 시 열리는 별도 **가사 탐색 창**(`LyricsSearchDialog`)에서 구조화 쿼리(아티스트/제목/앨범/트랙 길이/ISRC) 또는 자유 검색 쿼리로 다중 소스 탐색
      - 탐색 없이 트랙의 **기존 임베디드/사이드카 가사 불러오기** 또는 **로컬 가사 파일 불러오기**(`.ttml`/`.elrc`/`.lrc`/`.txt`)
-  3. **실시간 오디오 재생 연동 싱크 미리보기**(`LyricsPlayerWidget`: 메인 창 및 탐색 창 모두 지원, 단어 단위 카라오케 하이라이트, 클릭 시크, `LRC`/`ELRC`/`TTML`/`기존 가사` 탭, 자동 줄바꿈 토글)
-  4. 별도 **가사 편집 창**(`LyricsEditorDialog`): 시각적 편집(전체 싱크 이동, 줄/단어 타임스탬프·텍스트 편집, 현재 재생 시각 찍기, 단어 자동 분할, 번역/발음 일괄 삭제, Undo/Redo) 및 고급 소스 텍스트 편집(`TTML`/`ELRC`/`LRC`, TTML `<span>` 줄바꿈 제거)
+  3. **실시간 오디오 재생 연동 싱크 미리보기**(`LyricsPlayerWidget`: 메인 창 및 탐색 창 모두 지원, 단어 단위 카라오케 하이라이트, 줄/단어 클릭 시크, 가사 영역 포커스 시 `Space` 재생/일시정지, `LRC`/`ELRC`/`TTML`/`기존 가사` 탭, 자동 줄바꿈 토글)
+  4. 별도 **가사 편집 창**(`LyricsEditorDialog`): 시각적 편집(전체 싱크 이동, 줄/단어 타임스탬프·텍스트 편집, 현재 재생 시각 찍기, 재생 위치의 줄/단어 강조 및 자동 스크롤(선택은 변경하지 않음), 단어 자동 분할, 번역/발음 일괄 삭제, Undo/Redo) 및 고급 소스 텍스트 편집(`TTML`/`ELRC`/`LRC`, TTML `<span>` 줄바꿈 제거)
   5. 음악 파일에 가사 적용: 사이드카 파일(`.ttml`/`.elrc`/`.lrc`) 저장 및/또는 오디오 태그 임베딩(기존 가사/파일 존재 시 덮어쓰기 확인 경고 표시)
 
 ---
@@ -53,13 +53,17 @@
 
 ---
 
-## 4. 빌드 시스템 (PyInstaller)
+## 4. 빌드 시스템 (PyInstaller) 및 릴리즈 CI
 
-- **배포 목표**: `PyInstaller`를 사용하여 외부 Python 설치 없이 독립 실행 가능한 **단일 실행 파일(`dist/LrcMan.exe`)**을 생성한다.
+- **배포 목표**: `PyInstaller`를 사용하여 외부 Python 설치 없이 독립 실행 가능한 **단일 실행 파일(`dist/LrcMan-v<version>.exe`)**을 생성한다.
 - **빌드 구성**:
-  - 스펙 파일: `lrcman.spec` (`name="LrcMan"`, `icon="src/lrcman/resources/icons/lrcman.ico"`, `--onefile`, `console=False`)
+  - 스펙 파일: `lrcman.spec` (`src/lrcman/__init__.py`의 `__version__`을 읽어 `name="LrcMan-v<version>"` 결정, `LRCMAN_VERSION` 환경변수로 오버라이드 가능, `icon="src/lrcman/resources/icons/lrcman.ico"`, `--onefile`, `console=False`)
   - 빌드 스크립트: `powershell -ExecutionPolicy Bypass -File scripts\build.ps1`
   - 아이콘 재생성 스크립트: `$env:QT_QPA_PLATFORM='offscreen'; .venv\Scripts\python.exe scripts\generate_icon.py`
+- **GitHub Actions 자동 릴리즈 (`.github/workflows/release.yml`)**:
+  - 태그 푸시(`push.tags: ["*"]`) 또는 `workflow_dispatch`로 실행된다.
+  - `windows-latest` (Python 3.13)에서 `.venv` 구성 → `pytest -v` → `scripts\build.ps1` → `dist\LrcMan-v<version>.exe --smoke-test` → SHA-256 체크섬(`.sha256`) 생성 → Actions Artifact 및 GitHub Release 자동 업로드를 수행한다.
+  - 새 버전 배포 절차: `src/lrcman/__init__.py`의 `__version__` 갱신 → `pytest` 검증 → 커밋 후 `main` 푸시 → `v<version>` 태그 생성·푸시.
 - **번들 리소스 경로 처리**:
   - 번역 파일(`locales/`), 아이콘(`icons/lrcman.ico`, `lrcman.png`) 등 정적 리소스는 `lrcman.spec`의 `datas`로 포함한다.
   - 코드에서 리소스 파일에 접근할 때는 개발 환경과 PyInstaller 번들 환경(`sys._MEIPASS`) 모두에서 동작하는 `src/lrcman/core/paths.py`의 `get_resource_path()`를 사용한다.
@@ -78,6 +82,10 @@
 - [x] **GUI 프레임워크**: **PySide6** (`PySide6 6.12.1`, Qt 6 + `QtMultimedia`)
   - `QMediaPlayer`는 실제 `play()` 호출 시점에만 지연 초기화(lazy init)하여 테스트 환경 안정성과 Windows 파일 잠금(`WinError 32`)을 방지한다.
   - 오디오 태그 저장 전, 창 전환(탐색 창/편집 창 열기) 전, 앱 종료 시 반드시 `release_media()`를 호출해 OS 파일 핸들을 해제한다.
+  - `QDialog` 하위 창(`LyricsSearchDialog`, `LyricsEditorDialog`)과 내부 `LyricsPlayerWidget`의 `QPushButton`은 `setAutoDefault(False)` / `setDefault(False)`를 유지하여, `QLineEdit`에서 Enter 입력 시 의도치 않은 첫 번째 버튼(`초기화`, `실행 취소` 등)이 클릭되지 않도록 한다.
+  - `MainWindow.closeEvent()`는 `confirm_on_close=True`이고 `self.isVisible()`일 때 종료 확인 대화상자를 표시한다 (`--smoke-test`에서는 `confirm_on_close=False` 전달; `pytest-qt` 테스트에서 `window.show()`를 호출할 경우 `QMessageBox.question`을 모킹하거나 `confirm_on_close=False`를 지정해야 종료 시 멈추지 않는다).
+  - Windows 한국어 IME 환경에서는 버튼 클릭 전 `clearFocus()`로 조합 중인 텍스트를 확정한 뒤 입력값을 읽는다.
+  - 악센트 색상(`accent_color`: `auto` / 프리셋 ID / `#rrggbb`)은 `styles.py`의 `get_theme_palette()`가 가독성 대비를 보정해 파생한다. `auto`는 OS 악센트 색상을 사용하고 없으면 파란색으로 fallback한다. 강조 색이 필요한 UI는 색을 하드코딩하지 않고 팔레트 토큰을 사용한다.
 - [x] **테스트 프레임워크**: **pytest + pytest-qt** (`pytest 9.2.0`, `pytest-qt 4.5.0`; `pyproject.toml`에 `pythonpath = ["src"]`, `qt_api = "pyside6"` 설정)
   - 테스트 실행 (Windows PowerShell): `$env:QT_QPA_PLATFORM='offscreen'; .venv\Scripts\python.exe -m pytest -v`
 - [x] **가사 탐색 소스 및 프로바이더 아키텍처**: 확장 가능한 `LyricsProvider` 플러그인 구조
@@ -85,8 +93,8 @@
     1. **LRCLIB** (`lrclib`): API v2 단어 단위 싱크(`lyricsfile` YAML) + 줄 단위(`LRC`) + 일반 텍스트
     2. **AMLL TTML DB** (`amll_ttml`): 오픈소스 GitHub DB 기반 음절/단어 단위 싱크(`TTML`, 번역/발음 포함)
     3. **NetEase Cloud Music** (`netease`): 단어 단위 싱크(`YRC`) + 줄 단위(`LRC`) + 번역(`tlyric`)/발음(`romalrc`)
-    4. **QQ Music** (`qqmusic`): `DoSearchForQQMusicDesktop` + `smartbox_new.fcg` fallback, 자체 3DES+zlib 복호화(`qrc_crypto.py`) 기반 단어 싱크(`QRC`) + 줄 단위(`LRC`)
-    5. **Musixmatch** (`musixmatch`): `apic-appmobile.musixmatch.com` (`mac-ios-v2.0`, `macro.subtitles.get`) 기반 `RichSync`(단어) + 줄 단위 + 일반 텍스트 (디코이 응답/레이트 리밋 감지 및 격리 처리)
+    4. **QQ Music** (`qqmusic`): `DoSearchForQQMusicDesktop`은 로그인/쿠키 없이 빈 응답을 반환하는 경우가 많아 `smartbox_new.fcg` fallback을 반드시 유지한다. QRC 복호화는 표준 DES가 아닌 Tencent 변형 3DES+zlib(`qrc_crypto.py`)을 사용한다.
+    5. **Musixmatch** (`musixmatch`): `apic-desktop.musixmatch.com`은 디코이 트랙(`NOKIA`)을 반환하므로 반드시 `apic-appmobile.musixmatch.com` (`mac-ios-v2.0`, `macro.subtitles.get`) 및 디코이/레이트 리밋 격리 처리를 유지한다.
   - **통합 탐색 및 스마트 Fallback (`lyrics_search.py`)**:
     - 기본 모드(`auto`)는 `WORD -> LINE -> PLAIN` 순으로 병렬 탐색한다.
     - 상위 싱크 단계에서 쿼리와 강하게 일치하는 후보(`candidate_match_tier >= 2`, `is_strong_match`)가 있을 때만 조기 종료하며, 느슨한 후보만 나온 경우에는 이를 보존한 채 하위 싱크 단계까지 계속 탐색한다.
@@ -110,11 +118,15 @@
 
 ```text
 lrcman/
+├── .github/
+│   └── workflows/
+│       └── release.yml             # 태그 푸시 시 테스트·PyInstaller 빌드·GitHub Release 자동화
 ├── AGENTS.md
-├── pyproject.toml                  # 패키지 메타데이터(editable) 및 pytest/pytest-qt 설정
+├── README.md                       # 영문 프로젝트 소개, 실행·테스트·빌드 가이드
+├── pyproject.toml                  # 패키지 메타데이터(editable, dynamic version) 및 pytest/pytest-qt 설정
 ├── requirements.txt                # 런타임 의존성
 ├── requirements-dev.txt            # 개발·테스트·빌드 의존성
-├── lrcman.spec                     # PyInstaller 단일 실행 파일(LrcMan.exe) 빌드 스펙
+├── lrcman.spec                     # PyInstaller 단일 실행 파일(LrcMan-v<version>.exe) 빌드 스펙
 ├── scripts/
 │   ├── build.ps1                   # PyInstaller 빌드 자동화 스크립트
 │   └── generate_icon.py            # 멀티 해상도 LrcMan 아이콘(.ico/.png) 생성 스크립트
@@ -146,19 +158,20 @@ lrcman/
 │       │       ├── qrc_crypto.py   # QQ Music QRC 3DES+zlib 복호화기
 │       │       └── musixmatch.py   # Musixmatch 모바일 매크로 API 프로바이더
 │       ├── ui/
-│       │   ├── main_window.py      # 메인 2패널 윈도우 (트랙 목록, 미리보기/적용, 메뉴/툴바)
+│       │   ├── main_window.py      # Minimal Workspace 메인 윈도우 (좌측 아이콘 레일, 2패널, 테마 전환)
 │       │   ├── search_dialog.py    # 별도 가사 탐색 창 (구조화/자유 쿼리 + 재생 미리보기)
 │       │   ├── editor_dialog.py    # 별도 가사 편집 창 (시각적 편집 + 고급 소스 텍스트 편집)
 │       │   ├── lyrics_preview.py   # 플레이어 스타일 싱크 렌더러(SyncedLyricsView, LyricsPlayerWidget)
 │       │   ├── log_dialog.py       # 모델리스 디버그 로그 뷰어 창
+│       │   ├── icons.py            # HiDPI QPainter 모노크롬 벡터 아이콘 생성기
 │       │   ├── workers.py          # Qt 스레드풀 비동기 워커 (Search/Batch/Fetch)
-│       │   └── styles.py           # 애플리케이션 QSS 스타일시트
+│       │   └── styles.py           # 라이트/다크/자동 Minimal Workspace 테마 토큰 및 동적 QSS 생성기
 │       └── resources/
 │           ├── locales/            # en.json, ko.json
 │           └── icons/              # lrcman.ico, lrcman.png
 └── tests/
     ├── conftest.py
-    ├── unit/                       # audio_metadata, i18n, logging, lyrics_apply/editor/parsers/search, providers, settings
+    ├── unit/                       # audio_metadata, i18n, logging, lyrics_apply/editor/parsers/search, providers, settings, styles
     └── ui/                         # test_main_window.py, test_editor_dialog.py (pytest-qt)
 ```
 
@@ -179,5 +192,5 @@ lrcman/
 2. 패키지 의존성 변경 시 역할에 맞게 `requirements.txt` 또는 `requirements-dev.txt`를 즉시 반영한다.
 3. UI 문자열 추가/변경 시 하드코딩을 피하고 `en` 및 `ko` 번역 리소스를 동시에 업데이트한다.
 4. 코드 주석은 영문으로 작성하고, 코드·주석·UI 텍스트에 이모지를 사용하지 않는다.
-5. 정적 리소스나 동적 임포트가 추가되면 PyInstaller 단일 실행 파일(`dist/LrcMan.exe`) 빌드 및 `--smoke-test` 호환성을 함께 고려한다.
-6. 주요 기술 스택, 동작 정책, 디렉토리 구조가 변경되면 이 `AGENTS.md` 문서를 최신 상태로 유지한다.
+5. 정적 리소스나 동적 임포트가 추가되면 PyInstaller 단일 실행 파일(`dist/LrcMan-v<version>.exe`) 빌드 및 `--smoke-test` 호환성을 함께 고려한다.
+6. 주요 기술 스택, 동작 정책, 디렉토리 구조가 변경되면 이 `AGENTS.md` 문서와 `README.md`를 최신 상태로 유지한다.

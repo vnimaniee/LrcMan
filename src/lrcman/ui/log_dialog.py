@@ -6,7 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QDesktopServices, QTextCursor
+from PySide6.QtGui import QDesktopServices, QShowEvent, QTextCursor
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from lrcman.core.logging_config import clear_log_file, get_active_log_file
 from lrcman.i18n.translator import Translator
+from lrcman.ui.styles import apply_window_titlebar_theme
 
 
 class DebugLogDialog(QDialog):
@@ -29,11 +30,13 @@ class DebugLogDialog(QDialog):
         translator: Translator,
         *,
         log_file_fn: Callable[[], Path] = get_active_log_file,
+        theme_mode: str = "light",
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._translator = translator
         self._log_file_fn = log_file_fn
+        self._theme_mode = theme_mode
 
         self.setWindowFlag(Qt.WindowType.Window, True)
         self.resize(820, 520)
@@ -49,12 +52,14 @@ class DebugLogDialog(QDialog):
         root.setSpacing(8)
 
         self.path_label = QLabel(self)
+        self.path_label.setObjectName("mutedLabel")
         self.path_label.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
         root.addWidget(self.path_label)
 
         self.log_text = QPlainTextEdit(self)
+        self.log_text.setObjectName("borderedEditor")
         self.log_text.setReadOnly(True)
         self.log_text.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         root.addWidget(self.log_text, stretch=1)
@@ -81,6 +86,15 @@ class DebugLogDialog(QDialog):
 
     def _t(self, key: str, **kwargs: object) -> str:
         return self._translator.t(key, **kwargs)
+
+    def apply_theme(self, theme_mode: str) -> None:
+        """Apply light or dark window titlebar styling."""
+        self._theme_mode = theme_mode
+        apply_window_titlebar_theme(self, theme_mode)
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        apply_window_titlebar_theme(self, self._theme_mode)
 
     def retranslate_ui(self) -> None:
         """Apply active translator strings to the dialog."""

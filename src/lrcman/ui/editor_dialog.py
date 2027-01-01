@@ -7,10 +7,28 @@ import logging
 from pathlib import Path
 import time
 
-from PySide6.QtCore import Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
+from PySide6.QtCore import (
+    QModelIndex,
+    QPersistentModelIndex,
+    QRect,
+    Qt,
+    QTimer,
+    QUrl,
+    Signal,
+)
+from PySide6.QtGui import (
+    QCloseEvent,
+    QColor,
+    QKeySequence,
+    QPainter,
+    QShortcut,
+    QShowEvent,
+    QWheelEvent,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
+    QCheckBox,
     QComboBox,
     QDialog,
     QGroupBox,
@@ -22,6 +40,8 @@ from PySide6.QtWidgets import (
     QSlider,
     QSpinBox,
     QSplitter,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -52,7 +72,8 @@ from lrcman.services.lyrics_editor import (
     sort_document_lines,
     split_line_into_words,
 )
-from lrcman.ui.lyrics_preview import _make_player_icon
+from lrcman.ui.lyrics_preview import ClickSeekSlider, _make_player_icon
+from lrcman.ui.styles import apply_window_titlebar_theme, get_theme_palette
 
 try:
     from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
@@ -65,12 +86,87 @@ except Exception:  # pragma: no cover - optional multimedia backend
 
 logger = logging.getLogger(__name__)
 
+# Row order of the word table, where each column is one word.
+_WORD_ROW_TEXT, _WORD_ROW_START, _WORD_ROW_END = range(3)
+
 
 def _format_ms_readout(ms: int) -> str:
     clamped = max(0, int(ms))
     minutes, rem = divmod(clamped, 60_000)
     seconds, millis = divmod(rem, 1000)
     return f"{minutes:02d}:{seconds:02d}.{millis:03d}"
+
+
+class _PlaybackDelegate(QStyledItemDelegate):
+    """Highlights the row (or column) at the playback position, not the selection.
+
+    Painting it here instead of changing item data avoids itemChanged signals and
+    keeps an open cell editor from being reset while audio is playing.
+    """
+
+    def __init__(
+        self, table: QTableWidget, theme_mode: str, *, by_column: bool = False
+    ) -> None:
+        super().__init__(table)
+        self._table = table
+        self._by_column = by_column
+        self._section = -1
+        self.set_theme(theme_mode)
+
+    @property
+    def section(self) -> int:
+        """Return the highlighted row or column (-1 for none)."""
+        return self._section
+
+    def set_section(self, section: int) -> bool:
+        """Set the highlighted row or column; return True when it changed."""
+        if section == self._section:
+            return False
+        self._section = section
+        self._table.viewport().update()
+        return True
+
+    def set_theme(self, theme_mode: str) -> None:
+        palette = get_theme_palette(theme_mode)
+        self._fill = QColor(palette.lyric_word_current_bg)
+        self._accent = QColor(palette.accent)
+        self._table.viewport().update()
+
+    def paint(
+        self,
+        painter: QPainter,
+        option: QStyleOptionViewItem,
+        index: QModelIndex | QPersistentModelIndex,
+    ) -> None:
+        section, offset = index.row(), index.column()
+        if self._by_column:
+            section, offset = offset, section
+        if section != self._section:
+            super().paint(painter, option, index)
+            return
+        painter.fillRect(option.rect, self._fill)
+        super().paint(painter, option, index)
+        if offset == 0:
+            # Drawn last so it stays visible when the section is also selected.
+            bar = QRect(option.rect)
+            if self._by_column:
+                bar.setHeight(3)
+            else:
+                bar.setWidth(3)
+            painter.fillRect(bar, self._accent)
+
+
+class _WordsTable(QTableWidget):
+    """Word grid with one column per word, scrolled sideways by the mouse wheel."""
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        delta = event.angleDelta()
+        bar = self.horizontalScrollBar()
+        if delta.x() == 0 and bar.maximum() > 0:
+            bar.setValue(bar.value() - delta.y())
+            event.accept()
+            return
+        super().wheelEvent(event)
 
 
 class LyricsEditorDialog(QDialog):
@@ -87,11 +183,13 @@ class LyricsEditorDialog(QDialog):
         title: str = "",
         artist: str = "",
         album: str = "",
+        theme_mode: str = "light",
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._translator = translator
         self._track = track
+        self._theme_mode = theme_mode
         self._meta_title = title or (track.title if track is not None else "")
         self._meta_artist = artist or (track.artist if track is not None else "")
         self._meta_album = album or (track.album if track is not None else "")
@@ -121,6 +219,7 @@ class LyricsEditorDialog(QDialog):
         self._player: object | None = None
         self._audio_output: object | None = None
         self._media_loaded_path: Path | None = None
+        self._pending_seek_ms: int | None = None
 
         self._tick_timer = QTimer(self)
         self._tick_timer.setInterval(33)
@@ -157,6 +256,20 @@ class LyricsEditorDialog(QDialog):
         """Return the current audio playback/sync cursor position in milliseconds."""
         return self._position_ms
 
+    def apply_theme(self, theme_mode: str) -> None:
+        """Apply light or dark theme styling to editor icons and titlebar."""
+        self._theme_mode = theme_mode
+        apply_window_titlebar_theme(self, theme_mode)
+        icon_color = get_theme_palette(theme_mode).player_icon
+        self.stop_button.setIcon(_make_player_icon("stop", color=icon_color))
+        self._line_highlight.set_theme(theme_mode)
+        self._word_highlight.set_theme(theme_mode)
+        self._update_transport_ui()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        apply_window_titlebar_theme(self, self._theme_mode)
+
     # ------------------------------------------------------------------
     # UI Construction
     # ------------------------------------------------------------------
@@ -175,19 +288,21 @@ class LyricsEditorDialog(QDialog):
 
         self.stop_button = QToolButton(self)
         self.stop_button.setFixedSize(30, 28)
-        self.stop_button.setIcon(_make_player_icon("stop"))
+        self.stop_button.setIcon(
+            _make_player_icon(
+                "stop", color=get_theme_palette(self._theme_mode).player_icon
+            )
+        )
         self.stop_button.clicked.connect(self.stop_playback)
 
-        self.seek_slider = QSlider(Qt.Orientation.Horizontal, self)
+        self.seek_slider = ClickSeekSlider(Qt.Orientation.Horizontal, self)
         self.seek_slider.setRange(0, max(1000, self._duration_ms))
         self.seek_slider.sliderPressed.connect(self._on_slider_pressed)
         self.seek_slider.sliderReleased.connect(self._on_slider_released)
         self.seek_slider.sliderMoved.connect(self._on_slider_moved)
 
         self.time_label = QLabel(self)
-        self.time_label.setStyleSheet(
-            "font-family: Consolas, monospace; font-size: 9pt; color: #344054;"
-        )
+        self.time_label.setObjectName("monoLabel")
         self.time_label.setMinimumWidth(145)
 
         self.undo_button = QPushButton(self)
@@ -199,12 +314,17 @@ class LyricsEditorDialog(QDialog):
         top_bar.addWidget(self.stop_button)
         top_bar.addWidget(self.seek_slider, stretch=1)
         top_bar.addWidget(self.time_label)
+        self.follow_checkbox = QCheckBox(self)
+        self.follow_checkbox.setChecked(True)
+        self.follow_checkbox.toggled.connect(self._on_follow_toggled)
+        top_bar.addWidget(self.follow_checkbox)
         top_bar.addWidget(self.undo_button)
         top_bar.addWidget(self.redo_button)
         root.addLayout(top_bar)
 
         # Main editor tabs: Visual (primary) + Source Text (advanced)
         self.editor_tabs = QTabWidget(self)
+        self.editor_tabs.setDocumentMode(True)
         self.editor_tabs.currentChanged.connect(self._on_tab_changed)
 
         self._visual_tab = QWidget(self)
@@ -220,7 +340,7 @@ class LyricsEditorDialog(QDialog):
         # Bottom summary & Save/Cancel row
         bottom_row = QHBoxLayout()
         self.summary_label = QLabel(self)
-        self.summary_label.setStyleSheet("color: #475467;")
+        self.summary_label.setObjectName("mutedLabel")
 
         self.cancel_button = QPushButton(self)
         self.cancel_button.clicked.connect(self.reject)
@@ -313,6 +433,8 @@ class LyricsEditorDialog(QDialog):
         lines_layout.addLayout(line_actions)
 
         self.lines_table = QTableWidget(0, 6, self._lines_group)
+        self.lines_table.setObjectName("borderedTable")
+        self.lines_table.setShowGrid(False)
         self.lines_table.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows
         )
@@ -320,7 +442,9 @@ class LyricsEditorDialog(QDialog):
             QAbstractItemView.SelectionMode.ExtendedSelection
         )
         self.lines_table.verticalHeader().setVisible(False)
+        self.lines_table.verticalHeader().setDefaultSectionSize(28)
         lines_header = self.lines_table.horizontalHeader()
+        lines_header.setHighlightSections(False)
         lines_header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
         lines_header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
         lines_header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
@@ -334,6 +458,8 @@ class LyricsEditorDialog(QDialog):
         self.lines_table.setColumnWidth(5, 130)
         self.lines_table.itemChanged.connect(self._on_line_item_changed)
         self.lines_table.itemSelectionChanged.connect(self._on_line_selection_changed)
+        self._line_highlight = _PlaybackDelegate(self.lines_table, self._theme_mode)
+        self.lines_table.setItemDelegate(self._line_highlight)
         lines_layout.addWidget(self.lines_table)
         splitter.addWidget(self._lines_group)
 
@@ -362,21 +488,32 @@ class LyricsEditorDialog(QDialog):
         word_actions.addStretch(1)
         words_layout.addLayout(word_actions)
 
-        self.words_table = QTableWidget(0, 3, self._words_group)
+        # One column per word so that a whole line fits in the wide, short pane.
+        self.words_table = _WordsTable(3, 0, self._words_group)
+        self.words_table.setObjectName("borderedTable")
         self.words_table.setSelectionBehavior(
-            QAbstractItemView.SelectionBehavior.SelectRows
+            QAbstractItemView.SelectionBehavior.SelectColumns
         )
         self.words_table.setSelectionMode(
             QAbstractItemView.SelectionMode.ExtendedSelection
         )
-        self.words_table.verticalHeader().setVisible(False)
-        words_header = self.words_table.horizontalHeader()
-        words_header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
-        words_header.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
-        words_header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self.words_table.setColumnWidth(0, 105)
-        self.words_table.setColumnWidth(1, 105)
+        self.words_table.setHorizontalScrollMode(
+            QAbstractItemView.ScrollMode.ScrollPerPixel
+        )
+        self.words_table.horizontalHeader().setVisible(False)
+        self.words_table.horizontalHeader().setMinimumSectionSize(84)
+        words_header = self.words_table.verticalHeader()
+        words_header.setHighlightSections(False)
+        words_header.setSectionsClickable(False)
+        words_header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+        words_header.setDefaultSectionSize(28)
+        # Keep all three rows visible above the horizontal scroll bar.
+        self.words_table.setMinimumHeight(3 * 28 + 16)
         self.words_table.itemChanged.connect(self._on_word_item_changed)
+        self._word_highlight = _PlaybackDelegate(
+            self.words_table, self._theme_mode, by_column=True
+        )
+        self.words_table.setItemDelegate(self._word_highlight)
         words_layout.addWidget(self.words_table)
         splitter.addWidget(self._words_group)
 
@@ -415,8 +552,8 @@ class LyricsEditorDialog(QDialog):
         layout.addLayout(bar)
 
         self.source_hint_label = QLabel(parent)
+        self.source_hint_label.setObjectName("mutedLabel")
         self.source_hint_label.setWordWrap(True)
-        self.source_hint_label.setStyleSheet("color: #475467; font-size: 9pt;")
         layout.addWidget(self.source_hint_label)
 
         self.source_error_banner = QLabel(parent)
@@ -426,6 +563,7 @@ class LyricsEditorDialog(QDialog):
         layout.addWidget(self.source_error_banner)
 
         self.source_text_edit = QPlainTextEdit(parent)
+        self.source_text_edit.setObjectName("borderedEditor")
         self.source_text_edit.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.source_text_edit.textChanged.connect(self._on_source_text_changed)
         layout.addWidget(self.source_text_edit, stretch=1)
@@ -511,6 +649,8 @@ class LyricsEditorDialog(QDialog):
         self.stamp_time_button.setToolTip(stamp_time_label)
         self.jump_line_button.setText(jump_line_label)
         self.jump_line_button.setToolTip(jump_line_label)
+        self.follow_checkbox.setText(self._t("editor.follow_playback"))
+        self.follow_checkbox.setToolTip(self._t("editor.follow_playback.tooltip"))
         self.clear_translations_button.setText(
             self._t("editor.clear_translations")
         )
@@ -533,11 +673,11 @@ class LyricsEditorDialog(QDialog):
         self.delete_word_button.setText(self._t("editor.delete_word"))
         self.split_words_button.setText(self._t("editor.split_words"))
         self.clear_words_button.setText(self._t("editor.clear_words"))
-        self.words_table.setHorizontalHeaderLabels(
+        self.words_table.setVerticalHeaderLabels(
             [
+                self._t("editor.col.word_text"),
                 self._t("editor.col.start"),
                 self._t("editor.col.end"),
-                self._t("editor.col.word_text"),
             ]
         )
 
@@ -765,23 +905,26 @@ class LyricsEditorDialog(QDialog):
         line_row = self.lines_table.currentRow()
         if not (0 <= line_row < len(self._document.lines)):
             return
-        word_rows = sorted(
-            {idx.row() for idx in self.words_table.selectionModel().selectedRows()},
+        word_columns = sorted(
+            {
+                idx.column()
+                for idx in self.words_table.selectionModel().selectedColumns()
+            },
             reverse=True,
         )
-        if not word_rows:
-            cur = self.words_table.currentRow()
+        if not word_columns:
+            cur = self.words_table.currentColumn()
             if cur >= 0:
-                word_rows = [cur]
-        if not word_rows:
+                word_columns = [cur]
+        if not word_columns:
             return
 
         lines = list(self._document.lines)
         line = lines[line_row]
         words = list(line.words)
-        for wr in word_rows:
-            if 0 <= wr < len(words):
-                words.pop(wr)
+        for col in word_columns:
+            if 0 <= col < len(words):
+                words.pop(col)
 
         new_text = "".join(w.text for w in words).strip() if words else line.text
         lines[line_row] = replace(line, text=new_text, words=tuple(words))
@@ -859,31 +1002,34 @@ class LyricsEditorDialog(QDialog):
             self._populate_words_table(select_row)
         else:
             self._populate_words_table(-1)
+        self._update_playback_highlight(scroll=False)
         self._update_visual_button_states()
 
     def _populate_words_table(self, line_row: int) -> None:
         self._populating_words = True
         if not (0 <= line_row < len(self._document.lines)):
-            self.words_table.setRowCount(0)
+            self.words_table.setColumnCount(0)
             self._populating_words = False
             return
 
         words = self._document.lines[line_row].words
-        self.words_table.setRowCount(len(words))
-        for w_row, word in enumerate(words):
-            self.words_table.setItem(
-                w_row, 0, QTableWidgetItem(format_editable_timestamp(word.start_ms))
-            )
-            self.words_table.setItem(
-                w_row, 1, QTableWidgetItem(format_editable_timestamp(word.end_ms))
-            )
-            self.words_table.setItem(w_row, 2, QTableWidgetItem(word.text))
+        self.words_table.setColumnCount(len(words))
+        for col, word in enumerate(words):
+            for row, value in (
+                (_WORD_ROW_TEXT, word.text),
+                (_WORD_ROW_START, format_editable_timestamp(word.start_ms)),
+                (_WORD_ROW_END, format_editable_timestamp(word.end_ms)),
+            ):
+                self.words_table.setItem(row, col, QTableWidgetItem(value))
+        self.words_table.resizeColumnsToContents()
         self._populating_words = False
 
     def _on_line_selection_changed(self) -> None:
         if self._populating_lines:
             return
         self._populate_words_table(self.lines_table.currentRow())
+        self.words_table.horizontalScrollBar().setValue(0)
+        self._update_playback_highlight(scroll=False)
         self._update_visual_button_states()
 
     def _on_line_item_changed(self, item: QTableWidgetItem) -> None:
@@ -937,18 +1083,18 @@ class LyricsEditorDialog(QDialog):
         line_row = self.lines_table.currentRow()
         if not (0 <= line_row < len(self._document.lines)):
             return
-        w_row = item.row()
-        col = item.column()
+        w_col = item.column()
+        field = item.row()
         lines = list(self._document.lines)
         line = lines[line_row]
         words = list(line.words)
-        if not (0 <= w_row < len(words)):
+        if not (0 <= w_col < len(words)):
             return
 
-        word = words[w_row]
+        word = words[w_col]
         raw = item.text()
         try:
-            if col == 0:
+            if field == _WORD_ROW_START:
                 parsed = parse_editable_timestamp(raw)
                 if parsed is None:
                     raise ValueError("Word start timestamp is required.")
@@ -956,12 +1102,12 @@ class LyricsEditorDialog(QDialog):
                 if new_end is not None and new_end < parsed:
                     new_end = parsed
                 updated_word = replace(word, start_ms=parsed, end_ms=new_end)
-            elif col == 1:
+            elif field == _WORD_ROW_END:
                 parsed_end = parse_editable_timestamp(raw)
                 if parsed_end is not None and parsed_end < word.start_ms:
                     parsed_end = word.start_ms
                 updated_word = replace(word, end_ms=parsed_end)
-            elif col == 2:
+            elif field == _WORD_ROW_TEXT:
                 updated_word = replace(word, text=raw)
             else:
                 return
@@ -972,7 +1118,7 @@ class LyricsEditorDialog(QDialog):
         if updated_word == word:
             return
 
-        words[w_row] = updated_word
+        words[w_col] = updated_word
         joined = "".join(w.text for w in words).strip()
         new_line_start = (
             min(line.start_ms, words[0].start_ms)
@@ -1113,11 +1259,18 @@ class LyricsEditorDialog(QDialog):
     def play_playback(self) -> None:
         """Begin playing associated audio or fall back to simulation clock."""
         if self._audio_path is not None and self._audio_path.is_file() and _HAS_MULTIMEDIA:
+            was_loaded = self._media_loaded_path == self._audio_path
             if self._ensure_media_loaded():
                 self._sim_playing = False
                 self._is_playing = True
-                self._player.setPosition(self._position_ms)  # type: ignore[union-attr]
+                is_stopped = (
+                    self._player.playbackState()  # type: ignore[union-attr]
+                    == QMediaPlayer.PlaybackState.StoppedState
+                )
+                if (not was_loaded or is_stopped) and self._position_ms > 0:
+                    self._pending_seek_ms = self._position_ms
                 self._player.play()  # type: ignore[union-attr]
+                self._apply_pending_seek()
                 self._tick_timer.start()
                 self._update_transport_ui()
                 return
@@ -1135,6 +1288,11 @@ class LyricsEditorDialog(QDialog):
             self._position_ms = self._current_sim_ms()
             self._sim_playing = False
         elif self._player is not None:
+            if self._pending_seek_ms is not None:
+                self._position_ms = self._pending_seek_ms
+                self._pending_seek_ms = None
+            else:
+                self._position_ms = int(self._player.position())  # type: ignore[union-attr]
             self._player.pause()  # type: ignore[union-attr]
         self._is_playing = False
         self._tick_timer.stop()
@@ -1143,6 +1301,7 @@ class LyricsEditorDialog(QDialog):
     def stop_playback(self) -> None:
         """Stop playback and reset cursor to 0."""
         self._sim_playing = False
+        self._pending_seek_ms = None
         if self._player is not None:
             self._player.stop()  # type: ignore[union-attr]
         self._is_playing = False
@@ -1158,28 +1317,68 @@ class LyricsEditorDialog(QDialog):
             self._sim_origin_ms = clamped
             self._sim_started_monotonic = time.monotonic()
         elif self._player is not None and self._media_loaded_path is not None:
-            self._player.setPosition(clamped)  # type: ignore[union-attr]
+            if (
+                _HAS_MULTIMEDIA
+                and self._player.playbackState()  # type: ignore[union-attr]
+                != QMediaPlayer.PlaybackState.StoppedState
+                and self._can_seek_media_now()
+            ):
+                self._pending_seek_ms = None
+                self._player.setPosition(clamped)  # type: ignore[union-attr]
+            elif self._pending_seek_ms is not None:
+                self._pending_seek_ms = clamped
         self._update_transport_ui()
 
     def release_media(self) -> None:
         """Stop playback and release any OS file lock held by QMediaPlayer."""
         self._sim_playing = False
         self._is_playing = False
+        self._pending_seek_ms = None
         self._tick_timer.stop()
         if self._player is not None:
             self._player.stop()  # type: ignore[union-attr]
             self._player.setSource(QUrl())  # type: ignore[union-attr]
             self._media_loaded_path = None
 
+    def _can_seek_media_now(self) -> bool:
+        if (
+            not _HAS_MULTIMEDIA
+            or self._player is None
+            or self._media_loaded_path is None
+        ):
+            return False
+        if not self._player.isSeekable():  # type: ignore[union-attr]
+            return False
+        return self._player.mediaStatus() in (  # type: ignore[union-attr]
+            QMediaPlayer.MediaStatus.LoadedMedia,
+            QMediaPlayer.MediaStatus.BufferingMedia,
+            QMediaPlayer.MediaStatus.BufferedMedia,
+        )
+
+    def _apply_pending_seek(self) -> None:
+        if self._pending_seek_ms is None or self._player is None:
+            return
+        if not self._can_seek_media_now():
+            return
+        target = self._pending_seek_ms
+        if self._duration_ms > 0:
+            target = min(target, self._duration_ms)
+        self._pending_seek_ms = None
+        self._position_ms = target
+        self._player.setPosition(target)  # type: ignore[union-attr]
+        self._update_transport_ui()
+
     def _ensure_media_loaded(self) -> bool:
         if not _HAS_MULTIMEDIA or self._audio_path is None:
             return False
         if self._player is None:
             self._audio_output = QAudioOutput(self)
-            self._audio_output.setVolume(0.8)
+            self._audio_output.setVolume(1.0)
             self._player = QMediaPlayer(self)
             self._player.setAudioOutput(self._audio_output)
             self._player.durationChanged.connect(self._on_media_duration_changed)
+            self._player.mediaStatusChanged.connect(self._on_media_status_changed)
+            self._player.seekableChanged.connect(self._on_media_seekable_changed)
             self._player.playbackStateChanged.connect(self._on_media_state_changed)
         if self._media_loaded_path != self._audio_path:
             self._player.setSource(QUrl.fromLocalFile(str(self._audio_path)))
@@ -1190,10 +1389,20 @@ class LyricsEditorDialog(QDialog):
         if duration_ms > 0:
             self._duration_ms = int(duration_ms)
             self.seek_slider.setRange(0, max(1000, self._duration_ms))
+            self._apply_pending_seek()
             self._update_transport_ui()
 
+    def _on_media_status_changed(self, _status: object) -> None:
+        self._apply_pending_seek()
+
+    def _on_media_seekable_changed(self, seekable: bool) -> None:
+        if seekable:
+            self._apply_pending_seek()
+
     def _on_media_state_changed(self, state: object) -> None:
-        if _HAS_MULTIMEDIA and state == QMediaPlayer.PlaybackState.StoppedState:
+        if _HAS_MULTIMEDIA and state == QMediaPlayer.PlaybackState.PlayingState:
+            self._apply_pending_seek()
+        elif _HAS_MULTIMEDIA and state == QMediaPlayer.PlaybackState.StoppedState:
             if not self._sim_playing:
                 self._is_playing = False
                 self._tick_timer.stop()
@@ -1204,12 +1413,16 @@ class LyricsEditorDialog(QDialog):
         return self._sim_origin_ms + max(0, elapsed)
 
     def _on_tick(self) -> None:
+        if self._slider_dragging:
+            return
         if self._sim_playing:
             pos = self._current_sim_ms()
             if self._duration_ms > 0 and pos >= self._duration_ms:
                 self.stop_playback()
                 return
             self._position_ms = pos
+        elif self._pending_seek_ms is not None:
+            self._position_ms = self._pending_seek_ms
         elif self._player is not None:
             self._position_ms = int(self._player.position())  # type: ignore[union-attr]
         self._update_transport_ui()
@@ -1226,13 +1439,84 @@ class LyricsEditorDialog(QDialog):
         self.time_label.setText(
             f"{_format_ms_readout(self._position_ms)} / {_format_ms_readout(self._duration_ms)}"
         )
+        self._update_playback_highlight()
+
+    # ------------------------------------------------------------------
+    # Playback Position Highlight
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _index_at_position(starts: list[int | None], position_ms: int) -> int:
+        """Return the index of the latest start at or before position_ms, or -1."""
+        best = -1
+        best_start = -1
+        # Entries may be unsorted or untimed while editing, so check all of them.
+        for idx, start in enumerate(starts):
+            if start is not None and best_start <= start <= position_ms:
+                best, best_start = idx, start
+        return best
+
+    def _update_playback_highlight(self, *, scroll: bool = True) -> None:
+        """Mark the line and word at the playback position without selecting them.
+
+        The selection is left alone because it is the target of editing actions
+        such as stamping the current time.
+        """
+        lines = self._document.lines
+        line_row = self._index_at_position(
+            [line.start_ms for line in lines], self._position_ms
+        )
+        word_index = -1
+        if line_row >= 0 and line_row == self.lines_table.currentRow():
+            word_index = self._index_at_position(
+                [word.start_ms for word in lines[line_row].words], self._position_ms
+            )
+
+        line_changed = self._line_highlight.set_section(line_row)
+        word_changed = self._word_highlight.set_section(word_index)
+        if scroll and line_changed:
+            self._follow_section(
+                self.lines_table,
+                line_row,
+                QAbstractItemView.ScrollHint.PositionAtCenter,
+            )
+        if scroll and word_changed:
+            self._follow_section(
+                self.words_table,
+                word_index,
+                QAbstractItemView.ScrollHint.EnsureVisible,
+            )
+
+    def _follow_section(
+        self, table: QTableWidget, index: int, hint: QAbstractItemView.ScrollHint
+    ) -> None:
+        by_column = table is self.words_table
+        item = table.item(0, index) if by_column else table.item(index, 0)
+        if item is None or not self.follow_checkbox.isChecked():
+            return
+        # Do not scroll a cell away while the user is typing in it.
+        focused = QApplication.focusWidget()
+        if focused is not None and table.viewport().isAncestorOf(focused):
+            return
+        horizontal = table.horizontalScrollBar().value()
+        table.scrollToItem(item, hint)
+        if not by_column:
+            table.horizontalScrollBar().setValue(horizontal)
+
+    def _on_follow_toggled(self, enabled: bool) -> None:
+        if enabled:
+            self._follow_section(
+                self.lines_table,
+                self._line_highlight.section,
+                QAbstractItemView.ScrollHint.PositionAtCenter,
+            )
 
     def _update_transport_ui(self) -> None:
+        icon_color = get_theme_palette(self._theme_mode).player_icon
         if self._is_playing:
-            self.play_button.setIcon(_make_player_icon("pause"))
+            self.play_button.setIcon(_make_player_icon("pause", color=icon_color))
             self.play_button.setToolTip(f"{self._t('player.pause')} (Ctrl+Space)")
         else:
-            self.play_button.setIcon(_make_player_icon("play"))
+            self.play_button.setIcon(_make_player_icon("play", color=icon_color))
             self.play_button.setToolTip(f"{self._t('player.play')} (Ctrl+Space)")
 
         if not self._slider_dragging:
@@ -1245,6 +1529,7 @@ class LyricsEditorDialog(QDialog):
         self.time_label.setText(
             f"{_format_ms_readout(self._position_ms)} / {_format_ms_readout(self._duration_ms)}"
         )
+        self._update_playback_highlight()
 
     # ------------------------------------------------------------------
     # Helper UI States

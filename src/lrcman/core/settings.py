@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, field
 import json
 import os
 from pathlib import Path
+import re
 import sys
 
 DEFAULT_PROVIDER_IDS: tuple[str, ...] = (
@@ -15,6 +16,27 @@ DEFAULT_PROVIDER_IDS: tuple[str, ...] = (
     "qqmusic",
     "musixmatch",
 )
+
+
+# Accent presets selectable by id; "auto" follows the OS accent color instead.
+ACCENT_PRESETS: dict[str, str] = {
+    "blue": "#2563eb",
+    "teal": "#0d9488",
+    "green": "#16a34a",
+    "orange": "#ea580c",
+    "red": "#dc2626",
+    "pink": "#db2777",
+    "purple": "#7c3aed",
+    "gray": "#64748b",
+}
+
+
+def normalize_accent_preference(value: object) -> str:
+    """Return a valid accent preference: 'auto', a preset id, or '#rrggbb'."""
+    text = str(value).strip().lower()
+    if text in ACCENT_PRESETS or re.fullmatch(r"#[0-9a-f]{6}", text):
+        return text
+    return "auto"
 
 
 def get_config_dir(app_name: str = "lrcman") -> Path:
@@ -37,6 +59,8 @@ class AppSettings:
     """User preferences persisted across application restarts."""
 
     language: str = "auto"
+    theme: str = "auto"
+    accent_color: str = "auto"
     apply_sidecar: bool = True
     sidecar_format: str = "auto"
     apply_embed: bool = True
@@ -67,6 +91,10 @@ class AppSettings:
         if language not in ("auto", "en", "ko"):
             language = "auto"
 
+        theme = str(raw.get("theme", defaults.theme))
+        if theme not in ("auto", "light", "dark"):
+            theme = "auto"
+
         sidecar_format = str(raw.get("sidecar_format", defaults.sidecar_format))
         if sidecar_format not in ("auto", "ttml", "elrc", "lrc"):
             sidecar_format = "auto"
@@ -83,6 +111,10 @@ class AppSettings:
 
         return cls(
             language=language,
+            theme=theme,
+            accent_color=normalize_accent_preference(
+                raw.get("accent_color", defaults.accent_color)
+            ),
             apply_sidecar=bool(raw.get("apply_sidecar", defaults.apply_sidecar)),
             sidecar_format=sidecar_format,
             apply_embed=bool(raw.get("apply_embed", defaults.apply_embed)),

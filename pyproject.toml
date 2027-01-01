@@ -18,7 +18,7 @@ version = {attr = "lrcman.__version__"}
 where = ["src"]
 
 [tool.setuptools.package-data]
-lrcman = ["resources/locales/*.json"]
+lrcman = ["resources/locales/*.json", "resources/icons/*.png", "resources/icons/*.ico"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

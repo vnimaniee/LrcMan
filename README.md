@@ -29,7 +29,7 @@
 
 - **Real-Time Audio Synced Preview**
   - Player-style synced lyrics viewer available in **both** the main window and the search window.
-  - Plays the local audio track with live word-by-word karaoke highlighting and click-to-seek navigation so you can verify sync accuracy before loading or applying.
+  - Plays the local audio track with live word-by-word karaoke highlighting and click-to-seek navigation (by line, or by word for word-synced lyrics) and `Space` to play/pause while the lyrics have focus, so you can verify sync accuracy before loading or applying.
   - Inspect converted `LRC`, `ELRC`, `TTML`, and `Existing` text tabs with an optional word-wrap toggle.
 
 - **Dedicated Lyrics Editor**
@@ -39,6 +39,9 @@
 - **Flexible Lyrics Application**
   - Save UTF-8 sidecar files (`.ttml`, `.elrc`, `.lrc`) and/or embed lyrics directly into audio tags (`MP3` `USLT` + `SYLT`, `FLAC`/`OGG`/`Opus` `LYRICS`, `M4A` `\xa9lyr`).
   - Displays an overwrite confirmation prompt whenever existing embedded lyrics or a target sidecar file would be replaced.
+
+- **Appearance**
+  - Light, dark, and automatic (system) themes, plus an accent color that follows the system by default or can be set to a preset or custom color (**View > Color**).
 
 - **Internationalization & Debug Logging**
   - Supports **English** (default/fallback) and **Korean**, with automatic OS locale detection, live GUI language switching, and extensible JSON translation catalogs.
