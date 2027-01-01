@@ -85,8 +85,9 @@ class LineRequest:
 class LineAlignment:
     """Start and end of each word in seconds, and how well the line fits.
 
-    Words the engine cannot pronounce have no span. The confidence is the mean
-    log-probability of the line's sounds: 0 is perfect, lower is worse.
+    Words the engine cannot pronounce have no span, nor have the words of a line
+    that does not seem to be sung. The confidence is the mean log-probability of
+    the line's sounds: 0 is perfect, lower is worse.
     """
 
     spans: tuple[tuple[float, float] | None, ...]
@@ -96,10 +97,9 @@ class LineAlignment:
 class AlignmentModel(ABC):
     """A loaded engine: scores audio once, then aligns any lyrics against it."""
 
-    # Line confidences, on the model's own scale, below which a line should be
-    # checked by ear, and below which it is not part of the song at all.
+    # Line confidence, on the model's own scale, below which a line should be
+    # checked by ear.
     doubtful_below: float
-    unsung_below: float
 
     @abstractmethod
     def score(self, samples: np.ndarray, task: AlignmentTask) -> Any:

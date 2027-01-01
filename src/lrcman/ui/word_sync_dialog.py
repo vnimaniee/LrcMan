@@ -1,4 +1,4 @@
-"""Dialog that finds word timestamps for line-synced lyrics by analyzing the audio."""
+"""Dialog that finds line or word timestamps for lyrics by analyzing the audio."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from lrcman.core.models import LyricsDocument
+from lrcman.core.models import LyricsDocument, SyncLevel
 from lrcman.i18n.translator import Translator
 from lrcman.services.alignment.base import AlignmentEngine, AlignmentError
 from lrcman.services.alignment.word_sync import WordSyncResult, WordSyncService
@@ -38,7 +38,10 @@ def _format_megabytes(size: int) -> str:
 
 
 class WordSyncDialog(QDialog):
-    """Lets the user pick lines and a model, then runs the alignment."""
+    """Lets the user pick lines and a model, then runs the alignment.
+
+    Depending on ``level``, whole lines or all of their words get timestamps.
+    """
 
     synced = Signal(object)  # WordSyncResult
     engine_selected = Signal(str)  # engine_id
@@ -50,6 +53,7 @@ class WordSyncDialog(QDialog):
         document: LyricsDocument,
         audio_path: Path,
         *,
+        level: SyncLevel = SyncLevel.WORD,
         selected_rows: Collection[int] = (),
         engine_id: str = "",
         theme_mode: str = "light",
@@ -60,6 +64,7 @@ class WordSyncDialog(QDialog):
         self._service = service
         self._document = document
         self._audio_path = audio_path
+        self._level = level
         self._selected_rows = frozenset(selected_rows)
         self._theme_mode = theme_mode
         self._engine: AlignmentEngine = service.engines.resolve(engine_id)
@@ -164,6 +169,11 @@ class WordSyncDialog(QDialog):
     def _t(self, key: str, **kwargs: object) -> str:
         return self._translator.t(key, **kwargs)
 
+    def _level_key(self, name: str) -> str:
+        """Return the key of a text that differs between line and word sync."""
+        prefix = "line_sync" if self._level == SyncLevel.LINE else "word_sync"
+        return f"{prefix}.{name}"
+
     def apply_theme(self, theme_mode: str) -> None:
         """Apply light or dark window titlebar styling."""
         self._theme_mode = theme_mode
@@ -175,8 +185,8 @@ class WordSyncDialog(QDialog):
 
     def retranslate_ui(self) -> None:
         """Apply active translator strings to the dialog."""
-        self.setWindowTitle(self._t("word_sync.title"))
-        self.intro_label.setText(self._t("word_sync.intro"))
+        self.setWindowTitle(self._t(self._level_key("title")))
+        self.intro_label.setText(self._t(self._level_key("intro")))
         self._scope_title.setText(self._t("word_sync.scope"))
         self._model_title.setText(self._t("word_sync.model"))
         for index, engine in enumerate(self._service.engines.list_engines()):
@@ -190,8 +200,12 @@ class WordSyncDialog(QDialog):
     def _rows_by_scope(self) -> dict[str, list[int]]:
         readable = self._service.alignable_rows(self._engine, self._document)
         lines = self._document.lines
+        if self._level == SyncLevel.LINE:
+            missing = [row for row in readable if lines[row].start_ms is None]
+        else:
+            missing = [row for row in readable if not lines[row].words]
         return {
-            "missing": [row for row in readable if not lines[row].words],
+            "missing": missing,
             "selected": [row for row in readable if row in self._selected_rows],
             "all": readable,
         }
@@ -213,8 +227,13 @@ class WordSyncDialog(QDialog):
     def _refresh(self) -> None:
         """Show the current choices, model state, and progress."""
         rows = self._rows_by_scope()
+        scope_keys = {
+            "missing": self._level_key("scope.missing"),
+            "selected": "word_sync.scope.selected",
+            "all": "word_sync.scope.all",
+        }
         for scope, button in self.scope_buttons.items():
-            button.setText(self._t(f"word_sync.scope.{scope}", count=len(rows[scope])))
+            button.setText(self._t(scope_keys[scope], count=len(rows[scope])))
             button.setEnabled(bool(rows[scope]))
         written = sum(1 for line in self._document.lines if line.text.strip())
         skipped = written - len(rows["all"])
@@ -318,7 +337,12 @@ class WordSyncDialog(QDialog):
         self._error = None
         self._progress = ("prepare", 0, 0)
         self._worker = WordSyncWorker(
-            self._service, self._engine, self._document, self._audio_path, rows
+            self._service,
+            self._engine,
+            self._document,
+            self._audio_path,
+            rows,
+            self._level,
         )
         self._worker.signals.progress.connect(self._on_progress)
         self._worker.signals.finished.connect(self._on_finished)

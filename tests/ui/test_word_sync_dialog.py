@@ -1,4 +1,4 @@
-"""UI tests for automatic word sync in the lyrics editor."""
+"""UI tests for automatic line and word sync in the lyrics editor."""
 
 from __future__ import annotations
 
@@ -51,19 +51,31 @@ def _service(tmp_path: Path, *engines: LetterEngine) -> WordSyncService:
     return WordSyncService(AlignmentEngineRegistry(engines), ModelStore(tmp_path / "models"))
 
 
+def _plain_document() -> LyricsDocument:
+    texts = ["Lyrics by somebody", "[Verse]", "Hello world", "", "abcdefgqqq"]
+    return LyricsDocument(
+        sync_level=SyncLevel.PLAIN, lines=tuple(LyricsLine(text=text) for text in texts)
+    )
+
+
 def _editor(
-    qtbot, song_file: Path, service: WordSyncService, **kwargs: object
+    qtbot,
+    song_file: Path,
+    service: WordSyncService,
+    document: LyricsDocument | None = None,
 ) -> LyricsEditorDialog:
     track = AudioTrack(path=song_file, audio_format="mp3", title="Song")
     editor = LyricsEditorDialog(
-        Translator(language="en"), _document(), track=track, word_sync=service, **kwargs
+        Translator(language="en"), document or _document(), track=track, word_sync=service
     )
     qtbot.addWidget(editor)
     return editor
 
 
-def _open(editor: LyricsEditorDialog) -> WordSyncDialog:
-    editor.auto_sync_button.click()
+def _open(editor: LyricsEditorDialog, level: SyncLevel = SyncLevel.WORD) -> WordSyncDialog:
+    line_level = level == SyncLevel.LINE
+    button = editor.auto_sync_lines_button if line_level else editor.auto_sync_words_button
+    button.click()
     dialog = editor.word_sync_dialog
     assert dialog is not None and dialog.isVisible()
     return dialog
@@ -116,6 +128,56 @@ def test_words_are_synced_in_one_undoable_step(
     assert editor.document is before
 
 
+def test_plain_lyrics_get_line_times_and_then_word_times(
+    qtbot, tmp_path: Path, song_file: Path
+) -> None:
+    service = _service(tmp_path, LetterEngine(LetterModel(_SONG)))
+    editor = _editor(qtbot, song_file, service, _plain_document())
+    before = editor.document
+    dialog = _open(editor, SyncLevel.LINE)
+    assert dialog.windowTitle() == "Auto-Sync Lines"
+    assert "every line" in dialog.intro_label.text()
+    assert dialog.scope_buttons["missing"].isChecked()
+    assert dialog.scope_buttons["missing"].text() == "Lines without a start time (3)"
+    assert dialog.skipped_label.text().startswith("1 line(s)")  # the label
+
+    dialog.start_button.click()
+    qtbot.waitUntil(lambda: editor.word_sync_dialog is None)
+    assert editor.document.sync_level is SyncLevel.LINE
+    starts = [line.start_ms for line in editor.document.lines]
+    assert starts == [0, None, 3000, None, 6000]
+    assert editor.word_sync_banner.objectName() == "warningBanner"
+    assert editor.word_sync_banner.text().splitlines() == [
+        "Synced 2 line(s).",
+        "Check these highlighted lines by ear: 5",
+        "Not found in the song, so their times are guessed from the lines around them: 1",
+    ]
+    assert editor._line_highlight.marked == {0, 4}
+
+    # A mark goes away once the time of its line was corrected.
+    editor.lines_table.item(0, 1).setText("00:01.000")
+    assert editor._line_highlight.marked == {4}
+    editor.undo_button.click()
+    assert editor._line_highlight.marked == {0, 4}
+
+    dialog = _open(editor, SyncLevel.LINE)
+    assert dialog.scope_buttons["missing"].text() == "Lines without a start time (0)"
+    dialog.close_button.click()
+    dialog = _open(editor, SyncLevel.WORD)
+    assert dialog.windowTitle() == "Auto-Sync Words"
+    assert dialog.scope_buttons["missing"].text() == "Lines without word sync (3)"
+    dialog.start_button.click()
+    qtbot.waitUntil(lambda: editor.word_sync_dialog is None)
+    hello = editor.document.lines[2]
+    assert [word.start_ms for word in hello.words] == [3000, 3500]
+    assert editor.word_sync_banner.text().splitlines()[0] == "Synced the words of 2 line(s)."
+
+    for _ in range(2):
+        editor.undo_button.click()
+    assert editor.document is before
+    assert editor._line_highlight.marked == set() and editor._word_sync_bar.isHidden()
+
+
 def test_undoing_the_sync_hides_its_result(
     qtbot, tmp_path: Path, song_file: Path
 ) -> None:
@@ -129,20 +191,22 @@ def test_undoing_the_sync_hides_its_result(
     assert not editor._word_sync_bar.isHidden()
 
 
-def test_button_needs_an_audio_file_and_line_times(qtbot, song_file: Path) -> None:
+def test_buttons_need_an_audio_file_and_lyrics(qtbot, song_file: Path) -> None:
     track = AudioTrack(path=song_file, audio_format="mp3", title="Song")
-    plain = LyricsDocument(sync_level=SyncLevel.PLAIN, lines=(LyricsLine(text="Hello"),))
+    blank = LyricsDocument(sync_level=SyncLevel.NONE, lines=(LyricsLine(text=" "),))
     for document, used_track, enabled in (
         (_document(), track, True),
+        (_plain_document(), track, True),
         (_document(), None, False),
-        (plain, track, False),
+        (blank, track, False),
     ):
         editor = LyricsEditorDialog(Translator(language="en"), document, track=used_track)
         qtbot.addWidget(editor)
-        assert editor.auto_sync_button.isEnabled() is enabled
-        assert ("Needs an audio file" in editor.auto_sync_button.toolTip()) is not enabled
+        for button in (editor.auto_sync_lines_button, editor.auto_sync_words_button):
+            assert button.isEnabled() is enabled
+            assert ("Needs an audio file" in button.toolTip()) is not enabled
         if not enabled:
-            assert editor.open_word_sync_dialog() is None
+            assert editor.open_word_sync_dialog(SyncLevel.LINE) is None
 
 
 def test_default_scope_follows_the_selection_and_existing_sync(

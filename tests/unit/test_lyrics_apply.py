@@ -89,6 +89,21 @@ def test_format_serializers_round_trip() -> None:
     assert format_ttml(parsed_ttml) == ttml
 
 
+def test_ttml_invents_no_end_for_lines_without_a_start() -> None:
+    doc = LyricsDocument(
+        sync_level=SyncLevel.LINE,
+        lines=(
+            LyricsLine(text="[Chorus]"),
+            LyricsLine(text="Hello", start_ms=1000),
+            LyricsLine(text="world", start_ms=3000),
+        ),
+    )
+    ttml = format_ttml(doc)
+    assert "<p>[Chorus]</p>" in ttml
+    assert '<p begin="00:01.000" end="00:03.000">Hello</p>' in ttml
+    assert '<p begin="00:03.000" end="00:06.000">world</p>' in ttml
+
+
 def test_compact_ttml_p_spans_removes_newlines_and_keeps_inline_spaces() -> None:
     pretty_ttml = (
         '<?xml version="1.0" encoding="utf-8"?>\n'

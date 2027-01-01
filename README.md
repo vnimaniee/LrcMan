@@ -37,10 +37,10 @@
   - **Source Text Editor (Advanced)**: lossless `TTML` editing (plus `ELRC` and `LRC`) with XML validation and one-click removal of formatting newlines between `<span>` elements inside `<p>` tags.
   - Asks before unsaved edits are lost, whether you close the editor, remove its track, or exit.
 
-- **Automatic Word Sync (Korean and English)**
-  - Turns line-synced lyrics into word-synced lyrics by analyzing the song: open the editor and choose **Auto-Sync Words...**.
+- **Automatic Line and Word Sync (Korean and English)**
+  - Finds the timestamps of lyrics by analyzing the song. In the editor, **Auto-Sync Lines...** gives plain lyrics a start time for every line, and **Auto-Sync Words...** turns plain or line-synced lyrics into word-synced lyrics.
   - Runs entirely on your computer's CPU; no music or lyrics are uploaded. The model (about 675 MB) is downloaded from its original source on first use and can be deleted again in the same window.
-  - Copes with lyrics whose line times are shifted, leaves lines that are not sung (such as credits) unchanged, and highlights lines that should be checked by ear.
+  - Copes with lyrics whose line times are shifted and with lines that are not sung, such as section labels and credits. Highlights lines that should be checked by ear, and lines whose time could only be guessed.
   - Extensible `AlignmentEngine` registry for adding or replacing models without modifying the editor.
 
 - **Flexible Lyrics Application**

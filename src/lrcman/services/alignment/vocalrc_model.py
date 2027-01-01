@@ -51,7 +51,7 @@ class VocaLrcModel(CtcModel):
     # Chosen on 20 English songs and 12 Korean children's songs. About 5% of the
     # correctly aligned lines are doubtful, along with half of the wrong ones.
     doubtful_below = -3.0
-    # Below this are up to 1% of the correct lines, but over 90% of credit lines.
+    # Leaves out about 90% of credit lines, and up to 2% of the lines that are sung.
     unsung_below = -5.0
 
     def __init__(self, files: Mapping[str, Path]) -> None:

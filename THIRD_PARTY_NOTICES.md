@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-This file covers the third-party work behind LrcMan's automatic word sync.
+This file covers the third-party work behind LrcMan's automatic line and word sync.
 
 ## Included in the source code
 
@@ -47,7 +47,7 @@ Their license texts are packaged with the application in the `licenses` folders 
 ## Downloaded on first use
 
 These files are not part of LrcMan. They are downloaded from their original sources
-when automatic word sync is used for the first time.
+when automatic sync is used for the first time.
 
 | Files | Source | License |
 | :--- | :--- | :--- |

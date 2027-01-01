@@ -438,6 +438,11 @@ class LyricsEditorDialog(QDialog):
         self.nudge_fwd_button = QPushButton("+100ms", parent)
         self.nudge_fwd_button.clicked.connect(lambda: self.shift_all_timestamps(100))
 
+        self.auto_sync_lines_button = QPushButton(parent)
+        self.auto_sync_lines_button.clicked.connect(
+            lambda: self.open_word_sync_dialog(SyncLevel.LINE)
+        )
+
         self.sort_button = QPushButton(parent)
         self.sort_button.clicked.connect(self.sort_lines_by_time)
 
@@ -447,10 +452,11 @@ class LyricsEditorDialog(QDialog):
         tools_row.addWidget(self.nudge_back_button)
         tools_row.addWidget(self.nudge_fwd_button)
         tools_row.addStretch(1)
+        tools_row.addWidget(self.auto_sync_lines_button)
         tools_row.addWidget(self.sort_button)
         layout.addLayout(tools_row)
 
-        # Outcome of the last automatic word sync, until dismissed or undone.
+        # Outcome of the last automatic sync, until dismissed or undone.
         self._word_sync_bar = QWidget(parent)
         word_sync_row = QHBoxLayout(self._word_sync_bar)
         word_sync_row.setContentsMargins(0, 0, 0, 0)
@@ -546,8 +552,10 @@ class LyricsEditorDialog(QDialog):
         self.split_words_button = QPushButton(self._words_group)
         self.split_words_button.clicked.connect(self.split_selected_line_into_words)
 
-        self.auto_sync_button = QPushButton(self._words_group)
-        self.auto_sync_button.clicked.connect(self.open_word_sync_dialog)
+        self.auto_sync_words_button = QPushButton(self._words_group)
+        self.auto_sync_words_button.clicked.connect(
+            lambda: self.open_word_sync_dialog(SyncLevel.WORD)
+        )
 
         self.clear_words_button = QPushButton(self._words_group)
         self.clear_words_button.clicked.connect(self.clear_selected_line_words)
@@ -555,7 +563,7 @@ class LyricsEditorDialog(QDialog):
         word_actions.addWidget(self.add_word_button)
         word_actions.addWidget(self.delete_word_button)
         word_actions.addWidget(self.split_words_button)
-        word_actions.addWidget(self.auto_sync_button)
+        word_actions.addWidget(self.auto_sync_words_button)
         word_actions.addWidget(self.clear_words_button)
         word_actions.addStretch(1)
         words_layout.addLayout(word_actions)
@@ -706,6 +714,7 @@ class LyricsEditorDialog(QDialog):
 
         self._offset_label.setText(self._t("editor.offset"))
         self.shift_apply_button.setText(self._t("editor.shift_apply"))
+        self.auto_sync_lines_button.setText(self._t("editor.auto_sync_lines"))
         self.sort_button.setText(self._t("editor.sort_by_time"))
 
         self._lines_group.setTitle(self._t("editor.section.lines"))
@@ -744,7 +753,7 @@ class LyricsEditorDialog(QDialog):
         self.add_word_button.setText(self._t("editor.add_word"))
         self.delete_word_button.setText(self._t("editor.delete_word"))
         self.split_words_button.setText(self._t("editor.split_words"))
-        self.auto_sync_button.setText(self._t("editor.auto_sync_words"))
+        self.auto_sync_words_button.setText(self._t("editor.auto_sync_words"))
         self.dismiss_word_sync_button.setText(self._t("editor.word_sync.dismiss"))
         self.clear_words_button.setText(self._t("editor.clear_words"))
         self.words_table.setVerticalHeaderLabels(
@@ -1049,16 +1058,15 @@ class LyricsEditorDialog(QDialog):
         )
 
     # ------------------------------------------------------------------
-    # Automatic Word Sync
+    # Automatic Line and Word Sync
     # ------------------------------------------------------------------
     def _can_auto_sync(self) -> bool:
         return self._audio_path is not None and any(
-            line.start_ms is not None and line.text.strip()
-            for line in self._document.lines
+            line.text.strip() for line in self._document.lines
         )
 
-    def open_word_sync_dialog(self) -> WordSyncDialog | None:
-        """Open the dialog that finds the time of every word in the audio."""
+    def open_word_sync_dialog(self, level: SyncLevel) -> WordSyncDialog | None:
+        """Open the dialog that finds the time of every line or word in the audio."""
         if self._word_sync_dialog is not None or not self._can_auto_sync():
             return self._word_sync_dialog
         self.release_media()
@@ -1070,19 +1078,20 @@ class LyricsEditorDialog(QDialog):
             self._word_sync,
             self._document,
             self._audio_path,
+            level=level,
             selected_rows={index.row() for index in selected},
             engine_id=self._settings.word_sync_engine,
             theme_mode=self._theme_mode,
             parent=self,
         )
-        dialog.synced.connect(self._on_words_synced)
+        dialog.synced.connect(self._on_auto_synced)
         dialog.engine_selected.connect(self._on_word_sync_engine_selected)
         dialog.finished.connect(self._on_word_sync_dialog_closed)
         self._word_sync_dialog = dialog
         dialog.open()
         return dialog
 
-    def _on_words_synced(self, result: WordSyncResult) -> None:
+    def _on_auto_synced(self, result: WordSyncResult) -> None:
         self._word_sync_result = result
         self._commit_document(result.document)
 
@@ -1097,52 +1106,64 @@ class LyricsEditorDialog(QDialog):
             self._word_sync_dialog = None
 
     def dismiss_word_sync_result(self) -> None:
-        """Hide the outcome of the last automatic word sync and its marks."""
+        """Hide the outcome of the last automatic sync and its marks."""
         self._word_sync_result = None
         self._update_word_sync_marks()
 
     def _update_word_sync_marks(self) -> None:
-        """Show the outcome of the last word sync and mark its doubtful lines."""
-        review, unsynced = self._rows_needing_attention()
+        """Show the outcome of the last automatic sync and mark its doubtful lines."""
+        review, guessed, unsynced = self._rows_needing_attention()
         messages: list[str] = []
         result = self._word_sync_result
         if result is not None and self._document is result.document:
-            count = len(result.synced_rows)
-            messages.append(self._t("editor.word_sync.done", count=count))
+            line_level = result.level == SyncLevel.LINE
+            key = "editor.line_sync.done" if line_level else "editor.word_sync.done"
+            messages.append(self._t(key, count=len(result.synced_rows)))
         for key, rows in (
             ("editor.word_sync.review", review),
+            ("editor.word_sync.guessed", guessed),
             ("editor.word_sync.unsynced", unsynced),
         ):
             if rows:
                 messages.append(self._t(key, rows=_format_row_numbers(rows)))
 
-        self._line_highlight.set_marked(review)
+        self._line_highlight.set_marked([*review, *guessed])
         banner = self.word_sync_banner
         banner.setText("\n".join(messages))
-        banner.setObjectName("warningBanner" if review or unsynced else "infoBanner")
+        attention = review or guessed or unsynced
+        banner.setObjectName("warningBanner" if attention else "infoBanner")
         # Style rules are matched against the new name only when polished again.
         banner.style().unpolish(banner)
         banner.style().polish(banner)
         self._word_sync_bar.setVisible(bool(messages))
 
-    def _rows_needing_attention(self) -> tuple[list[int], list[int]]:
-        """Return the doubtful and the unsynced rows of the last word sync.
+    def _rows_needing_attention(self) -> tuple[list[int], list[int], list[int]]:
+        """Return the doubtful, guessed, and unsynced rows of the last automatic sync.
 
         Lines are recognized by their content. So this follows lines that move, and
         leaves out lines once they are corrected and everything once it is undone.
         """
         result = self._word_sync_result
         if result is None:
-            return [], []
-        before, lines = result.document.lines, self._document.lines
-        synced = {before[row].words for row in result.synced_rows}
-        if not any(line.words in synced for line in lines):
-            return [], []
-        doubtful = {before[row].words for row in result.review_rows}
-        unsynced = {before[row] for row in result.unsynced_rows}
+            return [], [], []
+
+        def content(line: LyricsLine) -> tuple:
+            return line.text, line.start_ms, line.words
+
+        def current(rows: Collection[int]) -> list[int]:
+            contents = {content(result.document.lines[row]) for row in rows}
+            return [
+                row
+                for row, line in enumerate(self._document.lines)
+                if content(line) in contents
+            ]
+
+        if not current(result.synced_rows):
+            return [], [], []
         return (
-            [row for row, line in enumerate(lines) if line.words in doubtful],
-            [row for row, line in enumerate(lines) if line in unsynced],
+            current(result.review_rows),
+            current(result.guessed_rows),
+            current(result.unsynced_rows),
         )
 
     # ------------------------------------------------------------------
@@ -1446,7 +1467,7 @@ class LyricsEditorDialog(QDialog):
         super().reject()
 
     def done(self, result: int) -> None:
-        """Stop a word sync and release the audio file when the window really closes."""
+        """Stop a running sync and release the audio file when the window really closes."""
         if self._word_sync_dialog is not None:
             self._word_sync_dialog.reject()
         self.release_media()
@@ -1793,14 +1814,14 @@ class LyricsEditorDialog(QDialog):
             has_line and bool(self._document.lines[row].text.strip())
         )
         can_auto_sync = self._can_auto_sync()
-        self.auto_sync_button.setEnabled(can_auto_sync)
-        self.auto_sync_button.setToolTip(
-            self._t(
-                "editor.auto_sync_words.tooltip"
-                if can_auto_sync
-                else "editor.auto_sync_words.unavailable"
+        for button, tooltip_key in (
+            (self.auto_sync_lines_button, "editor.auto_sync_lines.tooltip"),
+            (self.auto_sync_words_button, "editor.auto_sync_words.tooltip"),
+        ):
+            button.setEnabled(can_auto_sync)
+            button.setToolTip(
+                self._t(tooltip_key if can_auto_sync else "editor.auto_sync.unavailable")
             )
-        )
 
     def _update_summary_label(self) -> None:
         sync_key_map = {

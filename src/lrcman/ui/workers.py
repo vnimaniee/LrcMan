@@ -172,7 +172,7 @@ class _WordSyncSignals(QObject):
 
 
 class WordSyncWorker(QRunnable):
-    """Aligns the words of a lyrics document to its audio off the UI thread."""
+    """Aligns a lyrics document to its audio off the UI thread."""
 
     def __init__(
         self,
@@ -181,6 +181,7 @@ class WordSyncWorker(QRunnable):
         document: LyricsDocument,
         audio_path: Path,
         rows: Sequence[int],
+        level: SyncLevel,
     ) -> None:
         super().__init__()
         self._service = service
@@ -188,6 +189,7 @@ class WordSyncWorker(QRunnable):
         self._document = document
         self._audio_path = audio_path
         self._rows = list(rows)
+        self._level = level
         self.signals = _WordSyncSignals()
         self._task = AlignmentTask(self.signals.progress.emit)
 
@@ -203,13 +205,18 @@ class WordSyncWorker(QRunnable):
     def run(self) -> None:
         try:
             result = self._service.sync(
-                self._engine, self._document, self._audio_path, self._rows, self._task
+                self._engine,
+                self._document,
+                self._audio_path,
+                self._rows,
+                self._task,
+                self._level,
             )
         except AlignmentCancelled:
-            logger.info("Word sync of %s was cancelled", self._audio_path)
+            logger.info("Automatic sync of %s was cancelled", self._audio_path)
             self.signals.cancelled.emit()
         except AlignmentError as exc:
-            logger.warning("Word sync of %s failed: %s", self._audio_path, exc)
+            logger.warning("Automatic sync of %s failed: %s", self._audio_path, exc)
             self.signals.failed.emit(exc.key, exc.detail)
         except Exception as exc:
             logger.exception("WordSyncWorker failed (track=%s)", self._audio_path)

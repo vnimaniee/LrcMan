@@ -298,15 +298,13 @@ def compact_ttml_p_spans(xml_text: str) -> str:
 
 def _infer_line_end_ms(lines: tuple[LyricsLine, ...], index: int) -> int | None:
     line = lines[index]
-    if line.end_ms is not None:
+    if line.end_ms is not None or line.start_ms is None:
         return line.end_ms
     if line.words and line.words[-1].end_ms is not None:
         return line.words[-1].end_ms
     if index + 1 < len(lines) and lines[index + 1].start_ms is not None:
         return lines[index + 1].start_ms
-    if line.start_ms is not None:
-        return line.start_ms + 3000
-    return None
+    return line.start_ms + 3000
 
 
 def resolve_sidecar_format(doc: LyricsDocument, preference: str = "auto") -> str:

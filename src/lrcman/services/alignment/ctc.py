@@ -21,6 +21,12 @@ from lrcman.services.alignment.base import (
 WINDOW_MARGIN_S = 0.8
 WINDOW_SLOPE = 8.0
 WINDOW_MAX_PENALTY = 1.5
+# Log-probability lost per second of silence inside a line. Without it, a word that
+# hardly fits anywhere may end up in the intro, far away from the rest of its line.
+PAUSE_PENALTY = 1.0
+
+# Marks the states that the best path enters by leaving out the line before them.
+_LINE_LEFT_OUT = 3
 
 
 class CtcModel(AlignmentModel):
@@ -31,6 +37,9 @@ class CtcModel(AlignmentModel):
     # Log-probability granted to sound that is not in the lyrics. It is allowed
     # between lines only, so that ad-libs or missing lines do not drag words away.
     filler: float
+    # Mean log-probability of its labels below which a line counts as not sung, such
+    # as credits or a translation. It is left out instead of displacing other lines.
+    unsung_below: float
 
     @abstractmethod
     def tokens(self, lines: Sequence[Sequence[str]]) -> list[list[list[int]]]:
@@ -53,7 +62,7 @@ class CtcModel(AlignmentModel):
             line_of_label.extend([index] * (len(labels) - len(line_of_label)))
             gaps.add(len(labels))
         if not labels:
-            return [LineAlignment((None,) * len(r), -np.inf) for r in ranges]
+            return [_not_found(words) for words in ranges]
 
         log_probs = np.asarray(scores, np.float32)
         spans = viterbi(
@@ -62,29 +71,30 @@ class CtcModel(AlignmentModel):
             blank=self.blank,
             gaps=gaps,
             filler=self.filler,
+            pause=-PAUSE_PENALTY * self.frame_s,
+            unsung=self.unsung_below,
             line_of_label=line_of_label,
             line_penalty=self._window_penalty(len(log_probs), lines),
             task=task,
         )
-        fit = np.array(
-            [log_probs[a:b, label].max() for (a, b), label in zip(spans, labels)]
-        )
-        return [
-            LineAlignment(
-                spans=tuple(
-                    (spans[a, 0] * self.frame_s, spans[b - 1, 1] * self.frame_s)
-                    if b > a
-                    else None
-                    for a, b in words
-                ),
-                confidence=(
-                    float(fit[words[0][0] : words[-1][1]].mean())
-                    if words and words[-1][1] > words[0][0]
-                    else -np.inf
-                ),
+        result = []
+        for words in ranges:
+            first, end = (words[0][0], words[-1][1]) if words else (0, 0)
+            if first == end or spans[first, 0] < 0:
+                result.append(_not_found(words))
+                continue
+            fit = [
+                log_probs[a:b, label].max()
+                for (a, b), label in zip(spans[first:end], labels[first:end])
+            ]
+            times = tuple(
+                (spans[a, 0] * self.frame_s, spans[b - 1, 1] * self.frame_s)
+                if b > a
+                else None
+                for a, b in words
             )
-            for words in ranges
-        ]
+            result.append(LineAlignment(times, float(np.mean(fit))))
+        return result
 
     def _window_penalty(
         self, frames: int, lines: Sequence[LineRequest]
@@ -99,6 +109,10 @@ class CtcModel(AlignmentModel):
         return -np.minimum(penalty, WINDOW_MAX_PENALTY).astype(np.float32)
 
 
+def _not_found(words: Sequence[object]) -> LineAlignment:
+    return LineAlignment((None,) * len(words), -np.inf)
+
+
 def viterbi(
     log_probs: np.ndarray,
     labels: Sequence[int],
@@ -106,6 +120,8 @@ def viterbi(
     blank: int,
     gaps: Iterable[int],
     filler: float,
+    pause: float,
+    unsung: float,
     line_of_label: Sequence[int],
     line_penalty: np.ndarray | None,
     task: AlignmentTask,
@@ -113,7 +129,9 @@ def viterbi(
     """Return the first and one-past-last frame of each label on the best path.
 
     States alternate blank, label, blank, label, ..., blank. ``gaps`` lists label
-    positions whose preceding blank state also accepts unknown sound.
+    positions whose preceding blank state also accepts unknown sound. Silence inside
+    a line costs ``pause`` per frame. Leaving out a line costs ``unsung`` per label,
+    and its labels are returned as -1.
     """
     frames = len(log_probs)
     ids = np.asarray(labels)
@@ -126,10 +144,15 @@ def viterbi(
     gap_states = 2 * np.fromiter(gaps, int)
     skippable = 2 * np.nonzero(~repeated)[0] + 3  # Label states enterable from s-2.
     line_index = np.asarray(line_of_label)
+    # Blank states before, between, and after the lines.
+    borders = 2 * np.append(np.flatnonzero(np.diff(line_index, prepend=-1)), len(ids))
+    pauses = np.setdiff1d(np.arange(0, len(state_label), 2), borders)
+    unsung_line = unsung * np.diff(borders) / 2
 
     def emission(frame: int) -> np.ndarray:
         values = log_probs[frame][state_label]
         values[gap_states] = max(log_probs[frame, blank], filler)
+        values[pauses] += pause
         if line_penalty is not None:
             values[1::2] += line_penalty[frame][line_index]
         return values
@@ -146,17 +169,24 @@ def viterbi(
         skipped = skippable[score[skippable - 2] > best[skippable]]
         best[skipped] = score[skipped - 2]
         back[frame, skipped] = 2
+        without_line = score[borders[:-1]] + unsung_line
+        better = without_line > best[borders[1:]]
+        best[borders[1:][better]] = without_line[better]
+        back[frame, borders[1:][better]] = _LINE_LEFT_OUT
         score = best + emission(frame)
 
     state = len(score) - 1 if score[-1] >= score[-2] else len(score) - 2
+    previous_border = dict(zip(borders[1:].tolist(), borders[:-1].tolist()))
     path = np.empty(frames, int)
     for frame in range(frames - 1, -1, -1):
         path[frame] = state
-        state -= int(back[frame, state])
+        step = int(back[frame, state])
+        state = previous_border[state] if step == _LINE_LEFT_OUT else state - step
 
-    on_label = np.nonzero(path % 2 == 1)[0]
+    on_label = np.flatnonzero(path % 2 == 1)
     position = path[on_label] // 2
-    every = np.arange(len(ids))
-    first = on_label[np.searchsorted(position, every, side="left")]
-    last = on_label[np.searchsorted(position, every, side="right") - 1]
-    return np.stack([first, last + 1], axis=1)
+    spans = np.full((len(ids), 2), -1)
+    # A label lasts several frames, and the last assignment wins.
+    spans[position[::-1], 0] = on_label[::-1]
+    spans[position, 1] = on_label + 1
+    return spans

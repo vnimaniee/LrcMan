@@ -115,6 +115,30 @@ def test_expected_window_picks_the_repetition_but_cannot_overrule_the_audio() ->
     assert line.spans[0][0] == pytest.approx(1.0, abs=0.03)
 
 
+def test_lines_that_are_not_sung_do_not_displace_the_others() -> None:
+    sung = [(1.0, "hello"), (1.5, "world"), (2.0, "love"), (2.5, "you")]
+    first, *unsung, second, last = _align(
+        LetterModel(sung, seconds=5),
+        LineRequest(("hello ", "world")),
+        LineRequest(("credits ", "- ", "xyz")),
+        LineRequest(("zzz",)),
+        LineRequest(("love ", "you")),
+        LineRequest(("bye",)),
+    )
+    assert [span[0] for span in first.spans] == pytest.approx([1.0, 1.5])
+    assert [span[0] for span in second.spans] == pytest.approx([2.0, 2.5])
+    assert [line.spans for line in unsung] == [(None, None, None), (None,)]
+    assert last.spans == (None,)
+    assert {line.confidence for line in (*unsung, last)} == {-np.inf}
+
+
+def test_words_of_a_line_stay_together() -> None:
+    # The model hears "oh" in the intro only, half a minute before the line is sung.
+    model = LetterModel([(1.0, "oh"), (31.0, "you")])
+    [line] = _align(model, LineRequest(("oh ", "you")))
+    assert [span[0] for span in line.spans] == pytest.approx([31.0, 31.0], abs=0.1)
+
+
 def test_alignment_reports_impossible_lyrics_and_stops_when_cancelled() -> None:
     model = LetterModel(seconds=1)
     with pytest.raises(AlignmentError) as caught:

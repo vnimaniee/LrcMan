@@ -1,4 +1,4 @@
-"""Turns line-synced lyrics into word-synced lyrics with an alignment engine."""
+"""Gives lyrics line or word timestamps with an alignment engine."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ import statistics
 import threading
 from typing import Any
 
-from lrcman.core.models import LyricsDocument, LyricsLine, LyricsWord
+from lrcman.core.models import LyricsDocument, LyricsLine, LyricsWord, SyncLevel
 from lrcman.services.alignment.base import (
     AlignmentEngine,
     AlignmentError,
@@ -28,7 +28,7 @@ from lrcman.services.alignment.registry import (
     AlignmentEngineRegistry,
     create_default_engine_registry,
 )
-from lrcman.services.lyrics_editor import rebuild_document
+from lrcman.services.lyrics_editor import rebuild_document, set_line_start_ms
 
 logger = logging.getLogger(__name__)
 
@@ -40,17 +40,26 @@ _MIN_WORD_S = 0.02
 _OFFSET_NEIGHBOURS = 4
 _OFFSET_TOLERANCE_S = 0.3
 _MAX_PASSES = 4
+# If hardly any line fits, the lyrics belong to another song, or the voice cannot be
+# heard well enough. In tests, at least 30% of the lines fit when the lyrics were right,
+# even with a translation after every line, but mostly less than 8% when they were not.
+_MIN_FITTING_SHARE = 0.1
+# Assumed length of a line that is not found in the song.
+_UNKNOWN_LINE_MS = 3000
 _CACHED_SONGS = 16
 
 
 @dataclass(frozen=True)
 class WordSyncResult:
-    """Lyrics with new word timestamps, and how each requested line fared."""
+    """Lyrics with new timestamps, and how each requested line fared."""
 
     document: LyricsDocument
+    level: SyncLevel
     synced_rows: tuple[int, ...]
     review_rows: tuple[int, ...]  # synced, but the words fit the audio poorly
-    unsynced_rows: tuple[int, ...]  # unchanged, as they do not seem to be sung
+    # Lines that do not seem to be sung. Those without a time got a guessed one.
+    guessed_rows: tuple[int, ...]
+    unsynced_rows: tuple[int, ...]  # unchanged
 
 
 class WordSyncService:
@@ -83,12 +92,14 @@ class WordSyncService:
         audio_path: Path,
         rows: Collection[int],
         task: AlignmentTask,
+        level: SyncLevel = SyncLevel.WORD,
     ) -> WordSyncResult:
-        """Give the lines in ``rows`` word timestamps that follow the audio.
+        """Give the lines in ``rows`` timestamps that follow the audio.
 
-        Missing model files are downloaded first. All lines take part in the
-        alignment because they keep each other in place, but only the requested
-        ones are changed.
+        ``level`` selects whether each word gets a time or only the line. Lyrics
+        without any line times can be synced to either level. Missing model files
+        are downloaded first. All lines take part in the alignment because they
+        keep each other in place, but only the requested ones are changed.
         """
         with self._exclusive(task):
             try:
@@ -110,40 +121,48 @@ class WordSyncService:
         alignments = _align(model, scores, words, starts, task)
 
         lines = list(document.lines)
-        synced: list[int] = []
-        review: list[int] = []
+        found: set[int] = set()
+        fitting: set[int] = set()
         following = math.inf
         for row, texts, alignment in reversed(list(zip(order, words, alignments))):
             timed = _timed_words(texts, alignment.spans, following)
             if not timed:
                 continue
             following = timed[0].start_ms / 1000
-            if row not in rows:
-                continue
-            lines[row] = replace(
-                lines[row],
-                start_ms=timed[0].start_ms,
-                end_ms=timed[-1].end_ms,
-                words=timed,
-            )
-            synced.append(row)
-            if alignment.confidence < model.doubtful_below:
-                review.append(row)
+            lines[row] = _with_times(lines[row], timed, level)
+            found.add(row)
+            if alignment.confidence >= model.doubtful_below:
+                fitting.add(row)
+
+        requested = set(rows)
+        synced = requested & found
+        missing = requested - found
         logger.info(
-            "Word sync of %s with %s: %d of %d lines, %d to review",
+            "%s sync of %s with %s: %d of %d lines; %d of all %d lines fit well",
+            level.name,
             audio_path,
             engine.engine_id,
             len(synced),
-            len(rows),
-            len(review),
+            len(requested),
+            len(fitting),
+            len(readable),
         )
-        if not synced:
+        if not synced or len(fitting) < _MIN_FITTING_SHARE * len(readable):
             raise AlignmentError("word_sync.error.no_match")
+
+        guessed = {row for row in missing if lines[row].start_ms is None}
+        _guess_starts(lines, order, guessed)
+        lines = [
+            line if row in requested else document.lines[row]
+            for row, line in enumerate(lines)
+        ]
         return WordSyncResult(
             document=rebuild_document(lines, base=document),
+            level=level,
             synced_rows=tuple(sorted(synced)),
-            review_rows=tuple(sorted(review)),
-            unsynced_rows=tuple(sorted(set(rows) - set(synced))),
+            review_rows=tuple(sorted(synced - fitting)),
+            guessed_rows=tuple(sorted(guessed)),
+            unsynced_rows=tuple(sorted(missing - guessed)),
         )
 
     @contextmanager
@@ -209,10 +228,7 @@ def _align(
     starts_ms: Sequence[int | None],
     task: AlignmentTask,
 ) -> list[LineAlignment]:
-    """Align all lines, correcting line times that are shifted against the audio.
-
-    Lines that are not sung, such as credits, are left without any word times.
-    """
+    """Align all lines, correcting line times that are shifted against the audio."""
     starts = [None if start is None else start / 1000 for start in starts_ms]
     offsets = [0.0] * len(starts)
     for _ in range(_MAX_PASSES):
@@ -226,14 +242,6 @@ def _align(
         if all(abs(a - b) < _OFFSET_TOLERANCE_S for a, b in zip(previous, offsets)):
             break
         logger.debug("Line times are shifted by up to %.1f s", max(map(abs, offsets)))
-
-    sung = [
-        texts if alignment.confidence >= model.unsung_below else ()
-        for texts, alignment in zip(words, alignments)
-    ]
-    if sung != list(words):
-        # Unsung lines took time away from their neighbours.
-        alignments = model.align(scores, list(map(LineRequest, sung, windows)), task)
     return alignments
 
 
@@ -296,3 +304,41 @@ def _timed_words(
         )
         for text, (start, end), limit in zip(grouped, timed, limits)
     )
+
+
+def _with_times(
+    line: LyricsLine, words: tuple[LyricsWord, ...], level: SyncLevel
+) -> LyricsLine:
+    """Return the line with the times of its words, or only with its own time."""
+    if level == SyncLevel.WORD:
+        return replace(
+            line, start_ms=words[0].start_ms, end_ms=words[-1].end_ms, words=words
+        )
+    moved = set_line_start_ms(line, words[0].start_ms)  # Existing words move along.
+    return moved if moved.words else replace(moved, end_ms=words[-1].end_ms)
+
+
+def _guess_starts(
+    lines: list[LyricsLine], order: Sequence[int], rows: Collection[int]
+) -> None:
+    """Spread the lines in ``rows`` evenly between the timed lines around them."""
+
+    def spread(waiting: list[int], begin: int, end: int) -> None:
+        begin = min(begin, end)
+        for index, row in enumerate(waiting):
+            start_ms = begin + (end - begin) * index // len(waiting)
+            lines[row] = replace(lines[row], start_ms=start_ms)
+
+    waiting: list[int] = []
+    begin = 0
+    for row in order:
+        line = lines[row]
+        if row in rows:
+            waiting.append(row)
+        elif line.start_ms is not None:
+            spread(waiting, begin, line.start_ms)
+            waiting = []
+            begin = line.end_ms
+            if begin is None:
+                begin = line.start_ms + _UNKNOWN_LINE_MS
+    spread(waiting, begin, begin + _UNKNOWN_LINE_MS * len(waiting))
