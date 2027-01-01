@@ -17,6 +17,7 @@ from lrcman.services.providers.registry import ProviderRegistry
 from lrcman.ui.editor_dialog import LyricsEditorDialog
 from lrcman.ui.main_window import MainWindow
 from tests.ui.test_main_window import _RecordingProvider, _create_flac
+from tests.ui.test_row_table import click_row, drag_rows, press_key
 
 # The shared test fixture replaces this method, so keep the real one.
 _ask_about_unsaved_edits = LyricsEditorDialog._ask_about_unsaved_edits
@@ -473,14 +474,54 @@ def test_selecting_the_playing_line_replaces_other_selected_lines(qtbot) -> None
     _click(3, Qt.KeyboardModifier.ShiftModifier)
     assert sorted(_selected_rows(dialog)) == [2, 3]
 
-    # Ctrl+click deselects a line but leaves it current, with its words shown.
-    dialog.seek_ms(1000)
-    _click(2, Qt.KeyboardModifier.NoModifier)
-    _click(3, ctrl)
-    _click(3, ctrl)
-    assert (_selected_rows(dialog), table.currentRow()) == ([2], 3)
-    dialog.seek_ms(3000)
-    _assert_only_line_selected(dialog, 2)
+
+@pytest.mark.parametrize(
+    ("gestures", "row"),
+    [
+        ([press_key(Qt.Key.Key_Down, Qt.KeyboardModifier.ControlModifier)], 3),
+        ([press_key(Qt.Key.Key_Up, Qt.KeyboardModifier.ControlModifier)], 1),
+        ([drag_rows(2, 5)], 5),
+        (
+            [
+                click_row(5, Qt.KeyboardModifier.ShiftModifier),
+                click_row(3, button=Qt.MouseButton.RightButton),
+            ],
+            3,
+        ),
+        ([click_row(5, Qt.KeyboardModifier.ControlModifier)] * 2, 2),
+    ],
+    ids=["ctrl_down", "ctrl_up", "drag", "right_click_in_range", "ctrl_click_off"],
+)
+def test_edits_change_the_highlighted_line_whose_words_are_shown(
+    qtbot, gestures, row: int
+) -> None:
+    dialog = LyricsEditorDialog(Translator(language="en"), _sixty_line_doc())
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitExposed(dialog)
+    table = dialog.lines_table
+
+    def _edit_word() -> None:
+        dialog.words_table.item(0, 0).setText("edited ")
+
+    def _stamp() -> None:
+        dialog.seek_ms(90_000)
+        dialog.stamp_current_time_to_selected_line()
+
+    for edit in (_edit_word, _stamp):
+        table.selectRow(2)
+        for gesture in gestures:
+            gesture(table)
+        # Qt remembers the modifiers of the last key event, also in later tests.
+        qtbot.keyRelease(table, Qt.Key.Key_Control)
+
+        before = dialog.document.lines
+        shown = parse_editable_timestamp(dialog.words_table.item(1, 0).text())
+        assert shown == before[row].start_ms
+        assert row in _selected_rows(dialog)
+        edit()
+        after = dialog.document.lines
+        assert [i for i in range(len(before)) if before[i] != after[i]] == [row]
 
 
 def test_stamping_moves_on_while_the_playing_line_is_selected(qtbot) -> None:

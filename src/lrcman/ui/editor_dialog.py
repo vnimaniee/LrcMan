@@ -74,6 +74,7 @@ from lrcman.services.lyrics_editor import (
     split_line_into_words,
 )
 from lrcman.ui.lyrics_preview import ClickSeekSlider, _make_player_icon
+from lrcman.ui.row_table import RowTable
 from lrcman.ui.styles import apply_window_titlebar_theme, get_theme_palette
 
 try:
@@ -442,7 +443,7 @@ class LyricsEditorDialog(QDialog):
         line_actions.addWidget(self.clear_romanizations_button)
         lines_layout.addLayout(line_actions)
 
-        self.lines_table = QTableWidget(0, 6, self._lines_group)
+        self.lines_table = RowTable(0, 6, self._lines_group)
         self.lines_table.setObjectName("borderedTable")
         self.lines_table.setShowGrid(False)
         self.lines_table.setSelectionBehavior(
@@ -467,7 +468,7 @@ class LyricsEditorDialog(QDialog):
         self.lines_table.setColumnWidth(4, 150)
         self.lines_table.setColumnWidth(5, 130)
         self.lines_table.itemChanged.connect(self._on_line_item_changed)
-        self.lines_table.itemSelectionChanged.connect(self._on_line_selection_changed)
+        self.lines_table.current_row_changed.connect(self._on_line_selection_changed)
         self._line_highlight = _PlaybackDelegate(self.lines_table, self._theme_mode)
         self.lines_table.setItemDelegate(self._line_highlight)
         lines_layout.addWidget(self.lines_table)

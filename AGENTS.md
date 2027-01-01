@@ -121,6 +121,7 @@
   - `MainWindow.closeEvent()`는 `confirm_on_close=True`이고 `self.isVisible()`일 때 종료 확인 대화상자를 표시한다 (`--smoke-test`에서는 `confirm_on_close=False` 전달; `pytest-qt` 테스트에서 `window.show()`를 호출할 경우 `QMessageBox.question`을 모킹하거나 `confirm_on_close=False`를 지정해야 종료 시 멈추지 않는다).
   - `LyricsEditorDialog`는 반영하지 않은 편집 내용이 있으면 닫기 전에 반영/버리기/취소를 묻는다 (`reject()`). 취소하면 창이 그대로 열려 있고 `close()`가 `False`를 반환한다. 앱 종료나 트랙 삭제처럼 `MainWindow`가 이미 확인을 받은 경우에는 다시 묻지 않도록 `discard_and_close()`로 닫는다. 테스트에서는 `tests/conftest.py`가 이 질문에 항상 "버리기"로 답한다.
   - `MainWindow`는 탐색 창·편집 창·디버그 로그 창이 닫히면 `finished` 핸들러에서 삭제하여 메모리에 쌓이지 않게 한다. 탐색 도중에 닫은 탐색 창은 결과를 트랙에 기록한 뒤 삭제한다 (`delete_when_idle()`).
+  - 행 단위로 선택하는 표는 `RowTable`(`row_table.py`)을 사용한다. 앱은 현재 행(`currentRow()`)에 동작하지만 사용자에게는 선택된 행만 보이므로, `RowTable`이 현재 행을 항상 선택된 행 중 하나로 유지한다. 현재 행의 내용을 표시하는 처리는 `itemSelectionChanged`가 아니라 `current_row_changed`에 연결한다 (마우스로 끌어 선택하는 동안에는 `itemSelectionChanged`가 현재 행이 갱신되기 전에 발생한다).
   - Windows 한국어 IME 환경에서는 버튼 클릭 전 `clearFocus()`로 조합 중인 텍스트를 확정한 뒤 입력값을 읽는다.
   - 악센트 색상(`accent_color`: `auto` / 프리셋 ID / `#rrggbb`)은 `styles.py`의 `get_theme_palette()`가 가독성 대비를 보정해 파생한다. `auto`는 OS 악센트 색상을 사용하고 없으면 파란색으로 fallback한다. 강조 색이 필요한 UI는 색을 하드코딩하지 않고 팔레트 토큰을 사용한다.
 - [x] **테스트 프레임워크**: **pytest + pytest-qt** (`pytest 9.2.0`, `pytest-qt 4.5.0`; `pyproject.toml`에 `pythonpath = ["src"]`, `qt_api = "pyside6"` 설정)
@@ -200,6 +201,7 @@ lrcman/
 │       │   ├── search_dialog.py    # 별도 가사 탐색 창 (구조화/자유 쿼리 + 재생 미리보기)
 │       │   ├── editor_dialog.py    # 별도 가사 편집 창 (시각적 편집 + 고급 소스 텍스트 편집)
 │       │   ├── lyrics_preview.py   # 플레이어 스타일 싱크 렌더러(SyncedLyricsView, LyricsPlayerWidget)
+│       │   ├── row_table.py        # 현재 행을 항상 선택된 행 중 하나로 유지하는 표 위젯
 │       │   ├── log_dialog.py       # 모델리스 디버그 로그 뷰어 창
 │       │   ├── icons.py            # HiDPI QPainter 모노크롬 벡터 아이콘 생성기
 │       │   ├── workers.py          # Qt 스레드풀 비동기 워커 (Search/Batch/Fetch)
@@ -210,7 +212,7 @@ lrcman/
 └── tests/
     ├── conftest.py
     ├── unit/                       # audio_metadata, i18n, logging, lyrics_apply/editor/parsers/search, providers, release_notes, settings, styles
-    └── ui/                         # test_main_window.py, test_editor_dialog.py (pytest-qt)
+    └── ui/                         # test_main_window.py, test_editor_dialog.py, test_row_table.py (pytest-qt)
 ```
 
 ---
