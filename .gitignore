@@ -64,3 +64,6 @@ logs/
 Thumbs.db
 ehthumbs.db
 Desktop.ini
+
+# Copyrighted songs and lyrics for local sync tests
+/samples/
