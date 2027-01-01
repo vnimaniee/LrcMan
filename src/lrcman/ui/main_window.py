@@ -382,10 +382,8 @@ class MainWindow(QMainWindow):
             existing_raw = read_existing_lyrics_text(track)
             doc = document_from_existing_text(existing_raw, track)
 
-        previous = self._editor_dialog
-        if previous is not None:
-            previous.close()  # Also resets self._editor_dialog.
-            previous.deleteLater()
+        if self._editor_dialog is not None:
+            self._editor_dialog.close()  # Also resets self._editor_dialog.
 
         # Pause/release main preview audio before opening editor transport.
         self.lyrics_player.release_media()
@@ -489,7 +487,9 @@ class MainWindow(QMainWindow):
         )
 
     def _on_editor_dialog_closed(self, _result: int) -> None:
-        self._editor_dialog = None
+        if self._editor_dialog is not None:
+            self._editor_dialog.deleteLater()
+            self._editor_dialog = None
         track = self._selected_track()
         if track is not None:
             self.lyrics_player.set_audio_path(
@@ -528,7 +528,9 @@ class MainWindow(QMainWindow):
         return self._log_file if self._log_file is not None else get_active_log_file()
 
     def _on_log_dialog_closed(self, _result: int) -> None:
-        self._log_dialog = None
+        if self._log_dialog is not None:
+            self._log_dialog.deleteLater()
+            self._log_dialog = None
 
     def add_paths(self, paths: Iterable[str | Path]) -> int:
         """Scan and load supported audio files from paths, returning added count."""
@@ -569,10 +571,8 @@ class MainWindow(QMainWindow):
         self, track: AudioTrack | None = None
     ) -> LyricsSearchDialog:
         """Open (or replace) the separate Lyrics Search window for a given track."""
-        previous = self._search_dialog
-        if previous is not None:
-            previous.close()  # Also resets self._search_dialog.
-            previous.deleteLater()
+        if self._search_dialog is not None:
+            self._search_dialog.close()  # Also resets self._search_dialog.
 
         # Pause/release main preview audio so search dialog playback does not overlap.
         self.lyrics_player.release_media()
@@ -1456,7 +1456,9 @@ class MainWindow(QMainWindow):
         )
 
     def _on_search_dialog_closed(self, _result: int) -> None:
-        self._search_dialog = None
+        if self._search_dialog is not None:
+            self._search_dialog.delete_when_idle()
+            self._search_dialog = None
         track = self._selected_track()
         if track is not None:
             self.lyrics_player.set_audio_path(

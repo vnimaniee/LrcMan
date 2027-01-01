@@ -329,17 +329,17 @@ def test_reopening_search_and_editor_windows_replaces_the_open_ones(
     # Choose another track while the open search window is still searching.
     first_search = window.open_search_dialog(window.tracks[0])
     first_search.search_button.click()
-    with qtbot.waitSignal(first_search.destroyed):
-        window.tracks_table.cellDoubleClicked.emit(1, 0)
+    window.tracks_table.cellDoubleClicked.emit(1, 0)
     second_search = window.search_dialog
     assert second_search is not None
+    assert second_search is not first_search
     assert second_search.isVisible() is True
     assert second_search.track == window.tracks[1]
 
-    # The abandoned search ends without touching the new window.
-    provider.resume.set()
-    assert QThreadPool.globalInstance().waitForDone(5000)
-    qtbot.wait(50)
+    # The abandoned search is recorded for its track without touching the new window.
+    with qtbot.waitSignal(first_search.destroyed):
+        provider.resume.set()
+    assert window.tracks_table.item(0, 4).text() == "W1"
     assert window.search_dialog is second_search
     assert second_search.candidates_table.rowCount() == 0
 
@@ -349,6 +349,53 @@ def test_reopening_search_and_editor_windows_replaces_the_open_ones(
         window.edit_lyrics_button.click()
     assert window.editor_dialog is not None
     assert window.editor_dialog.isVisible() is True
+
+
+def test_closed_windows_are_deleted(qtbot, tmp_path: Path, monkeypatch) -> None:
+    flac_path = tmp_path / "idol.flac"
+    _create_flac(flac_path)
+
+    provider = _PausedProvider()
+    service = LyricsSearchService(ProviderRegistry([provider]))
+    window = MainWindow(
+        Translator(language="en"),
+        search_service=service,
+        settings=AppSettings(language="en", enabled_providers=["lrclib"]),
+        settings_path=tmp_path / "settings.json",
+        log_file=tmp_path / "lrcman-test.log",
+    )
+    qtbot.addWidget(window)
+    assert window.add_paths([flac_path]) == 1
+
+    for open_window in (
+        window.open_search_dialog_for_selected,
+        window.open_editor_dialog,
+        window.open_debug_log_dialog,
+    ):
+        dialog = open_window()
+        with qtbot.waitSignal(dialog.destroyed):
+            dialog.close()
+
+    # A running search still reports its result first, but loads no lyrics.
+    fetched: list[LyricsCandidate] = []
+    monkeypatch.setattr(provider, "fetch", fetched.append)
+    dialog = window.open_search_dialog_for_selected()
+    dialog.search_button.click()
+    dialog.close()
+    with qtbot.waitSignal(dialog.destroyed):
+        provider.resume.set()
+    assert window.tracks_table.item(0, 4).text() == "W1"
+    assert QThreadPool.globalInstance().waitForDone(5000)
+    assert fetched == []
+
+    def _fail(*_args, **_kwargs) -> None:
+        raise RuntimeError("search failed")
+
+    monkeypatch.setattr(service, "search", _fail)
+    dialog = window.open_search_dialog_for_selected()
+    dialog.search_button.click()
+    with qtbot.waitSignal(dialog.destroyed):
+        dialog.close()
 
 
 def test_track_status_badges_and_individual_removal(

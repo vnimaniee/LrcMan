@@ -220,6 +220,8 @@ class LyricsSearchDialog(QDialog):
         self._active_workers: list[object] = []
         self._search_req_id = 0
         self._fetch_req_id = 0
+        self._search_running = False
+        self._delete_after_search = False
 
         self._candidates: list[LyricsCandidate] = []
         self._selected_candidate: LyricsCandidate | None = None
@@ -663,6 +665,7 @@ class LyricsSearchDialog(QDialog):
         worker.signals.finished.connect(self._on_search_finished)
         worker.signals.failed.connect(self._on_search_failed)
         self._active_workers.append(worker)
+        self._search_running = True
         self._thread_pool.start(worker)
 
     def _on_search_finished(
@@ -673,9 +676,13 @@ class LyricsSearchDialog(QDialog):
     ) -> None:
         if req_id != self._search_req_id:
             return
+        self._search_running = False
         self._set_busy(False)
         if track_path is not None:
             self.search_completed.emit(track_path, response)
+        if self._delete_after_search:
+            self.deleteLater()
+            return
 
         self._display_search_response(response)
         if response.candidates:
@@ -697,8 +704,11 @@ class LyricsSearchDialog(QDialog):
     ) -> None:
         if req_id != self._search_req_id:
             return
+        self._search_running = False
         self._set_busy(False)
         self.status_label.setText(error_message)
+        if self._delete_after_search:
+            self.deleteLater()
 
     def _display_search_response(self, response: SearchResponse) -> None:
         self._candidates = list(response.candidates)
@@ -843,6 +853,13 @@ class LyricsSearchDialog(QDialog):
     def closeEvent(self, event: QCloseEvent) -> None:
         self.lyrics_player.release_media()
         super().closeEvent(event)
+
+    def delete_when_idle(self) -> None:
+        """Delete the closed window once a running search has reported its result."""
+        if self._search_running:
+            self._delete_after_search = True
+        else:
+            self.deleteLater()
 
     # ------------------------------------------------------------------
     # Helpers
