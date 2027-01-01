@@ -33,7 +33,7 @@
   - Inspect converted `LRC`, `ELRC`, `TTML`, and `Existing` text tabs with an optional word-wrap toggle.
 
 - **Dedicated Lyrics Editor**
-  - **Visual Editor (Primary)**: global timestamp offset shifting (`+/- ms`), chronological sorting, inline editing of line/word timestamps, lyrics, translations, and romanizations, playback-linked time stamping, automatic line-to-word splitting, bulk removal of translations/romanizations, and Undo/Redo.
+  - **Visual Editor (Primary)**: global timestamp offset shifting (`+/- ms`), chronological sorting, inline editing of line/word timestamps, lyrics, translations, and romanizations, playback-linked time stamping, optional selection of the line being played, automatic line-to-word splitting, bulk removal of translations/romanizations, and Undo/Redo.
   - **Source Text Editor (Advanced)**: lossless `TTML` editing (plus `ELRC` and `LRC`) with XML validation and one-click removal of formatting newlines between `<span>` elements inside `<p>` tags.
   - Asks before unsaved edits are lost, whether you close the editor, remove its track, or exit.
 

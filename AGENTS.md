@@ -15,7 +15,7 @@
      - 트랙 더블클릭 시 열리는 별도 **가사 탐색 창**(`LyricsSearchDialog`)에서 구조화 쿼리(아티스트/제목/앨범/트랙 길이/ISRC) 또는 자유 검색 쿼리로 다중 소스 탐색
      - 탐색 없이 트랙의 **기존 임베디드/사이드카 가사 불러오기** 또는 **로컬 가사 파일 불러오기**(`.ttml`/`.elrc`/`.lrc`/`.txt`)
   3. **실시간 오디오 재생 연동 싱크 미리보기**(`LyricsPlayerWidget`: 메인 창 및 탐색 창 모두 지원, 단어 단위 카라오케 하이라이트, 줄/단어 클릭 시크, 가사 영역 포커스 시 `Space` 재생/일시정지, `LRC`/`ELRC`/`TTML`/`기존 가사` 탭, 자동 줄바꿈 토글)
-  4. 별도 **가사 편집 창**(`LyricsEditorDialog`): 시각적 편집(전체 싱크 이동, 줄/단어 타임스탬프·텍스트 편집, 현재 재생 시각 찍기, 재생 위치의 줄/단어 강조 및 자동 스크롤(선택은 변경하지 않음), 단어 자동 분할, 음악을 분석하는 **줄/단어 싱크 자동 맞춤**(일반 텍스트 → 줄/단어 단위, 줄 단위 → 단어 단위, 한국어/일본어/영어), 번역/발음 일괄 삭제, Undo/Redo) 및 고급 소스 텍스트 편집(`TTML`/`ELRC`/`LRC`, TTML `<span>` 줄바꿈 제거)
+  4. 별도 **가사 편집 창**(`LyricsEditorDialog`): 시각적 편집(전체 싱크 이동, 줄/단어 타임스탬프·텍스트 편집, 현재 재생 시각 찍기, 재생 위치의 줄/단어 강조 및 자동 스크롤, 재생 중인 줄 자동 선택(별도 옵션이며 기본은 꺼짐, 표에 입력하는 동안에는 선택을 옮기지 않음), 단어 자동 분할, 음악을 분석하는 **줄/단어 싱크 자동 맞춤**(일반 텍스트 → 줄/단어 단위, 줄 단위 → 단어 단위, 한국어/일본어/영어), 번역/발음 일괄 삭제, Undo/Redo) 및 고급 소스 텍스트 편집(`TTML`/`ELRC`/`LRC`, TTML `<span>` 줄바꿈 제거)
   5. 음악 파일에 가사 적용: 사이드카 파일(`.ttml`/`.elrc`/`.lrc`) 저장 및/또는 오디오 태그 임베딩(기존 가사/파일 존재 시 덮어쓰기 확인 경고 표시)
 
 ---
@@ -124,6 +124,7 @@
   - `MainWindow.closeEvent()`는 `confirm_on_close=True`이고 `self.isVisible()`일 때 종료 확인 대화상자를 표시한다 (`--smoke-test`에서는 `confirm_on_close=False` 전달; `pytest-qt` 테스트에서 `window.show()`를 호출할 경우 `QMessageBox.question`을 모킹하거나 `confirm_on_close=False`를 지정해야 종료 시 멈추지 않는다).
   - `LyricsEditorDialog`는 반영하지 않은 편집 내용이 있으면 닫기 전에 반영/버리기/취소를 묻는다 (`reject()`). 취소하면 창이 그대로 열려 있고 `close()`가 `False`를 반환한다. 앱 종료나 트랙 삭제처럼 `MainWindow`가 이미 확인을 받은 경우에는 다시 묻지 않도록 `discard_and_close()`로 닫는다. 테스트에서는 `tests/conftest.py`가 이 질문에 항상 "버리기"로 답한다.
   - `MainWindow`는 탐색 창·편집 창·디버그 로그 창이 닫히면 `finished` 핸들러에서 삭제하여 메모리에 쌓이지 않게 한다. 탐색 도중에 닫은 탐색 창은 결과를 트랙에 기록한 뒤 삭제한다 (`delete_when_idle()`).
+  - 행 단위로 선택하는 표는 `RowTable`(`row_table.py`)을 사용한다. 앱은 현재 행(`currentRow()`)에 동작하지만 사용자에게는 선택된 행만 보이므로, `RowTable`이 현재 행을 항상 선택된 행 중 하나로 유지한다. 현재 행의 내용을 표시하는 처리는 `itemSelectionChanged`가 아니라 `current_row_changed`에 연결한다 (마우스로 끌어 선택하는 동안에는 `itemSelectionChanged`가 현재 행이 갱신되기 전에 발생한다).
   - Windows 한국어 IME 환경에서는 버튼 클릭 전 `clearFocus()`로 조합 중인 텍스트를 확정한 뒤 입력값을 읽는다.
   - 악센트 색상(`accent_color`: `auto` / 프리셋 ID / `#rrggbb`)은 `styles.py`의 `get_theme_palette()`가 가독성 대비를 보정해 파생한다. `auto`는 OS 악센트 색상을 사용하고 없으면 파란색으로 fallback한다. 강조 색이 필요한 UI는 색을 하드코딩하지 않고 팔레트 토큰을 사용한다.
 - [x] **테스트 프레임워크**: **pytest + pytest-qt** (`pytest 9.2.0`, `pytest-qt 4.5.0`; `pyproject.toml`에 `pythonpath = ["src"]`, `qt_api = "pyside6"` 설정)
@@ -232,6 +233,7 @@ lrcman/
 │       │   ├── editor_dialog.py    # 별도 가사 편집 창 (시각적 편집 + 고급 소스 텍스트 편집)
 │       │   ├── word_sync_dialog.py # 줄/단어 싱크 자동 맞춤 창 (대상 줄·모델 선택, 진행 표시)
 │       │   ├── lyrics_preview.py   # 플레이어 스타일 싱크 렌더러(SyncedLyricsView, LyricsPlayerWidget)
+│       │   ├── row_table.py        # 현재 행을 항상 선택된 행 중 하나로 유지하는 표 위젯
 │       │   ├── log_dialog.py       # 모델리스 디버그 로그 뷰어 창
 │       │   ├── icons.py            # HiDPI QPainter 모노크롬 벡터 아이콘 생성기
 │       │   ├── workers.py          # Qt 스레드풀 비동기 워커 (Search/Batch/Fetch/WordSync)
@@ -243,7 +245,7 @@ lrcman/
     ├── conftest.py
     ├── alignment_fakes.py          # 모델 없이 동작하는 테스트용 정렬 엔진
     ├── unit/                       # alignment_models, audio_metadata, i18n, logging, lyrics_apply/editor/parsers/search, model_store, providers, release_notes, settings, styles, word_sync
-    └── ui/                         # test_main_window.py, test_editor_dialog.py, test_word_sync_dialog.py (pytest-qt)
+    └── ui/                         # test_main_window.py, test_editor_dialog.py, test_row_table.py, test_word_sync_dialog.py (pytest-qt)
 ```
 
 ---

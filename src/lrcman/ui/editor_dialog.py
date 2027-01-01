@@ -77,6 +77,7 @@ from lrcman.services.lyrics_editor import (
     split_line_into_words,
 )
 from lrcman.ui.lyrics_preview import ClickSeekSlider, _make_player_icon
+from lrcman.ui.row_table import RowTable
 from lrcman.ui.styles import apply_window_titlebar_theme, get_theme_palette
 from lrcman.ui.word_sync_dialog import WordSyncDialog
 
@@ -372,6 +373,9 @@ class LyricsEditorDialog(QDialog):
         self.follow_checkbox.setChecked(True)
         self.follow_checkbox.toggled.connect(self._on_follow_toggled)
         top_bar.addWidget(self.follow_checkbox)
+        self.select_playing_checkbox = QCheckBox(self)
+        self.select_playing_checkbox.toggled.connect(self._on_select_playing_toggled)
+        top_bar.addWidget(self.select_playing_checkbox)
         top_bar.addWidget(self.undo_button)
         top_bar.addWidget(self.redo_button)
         root.addLayout(top_bar)
@@ -506,7 +510,7 @@ class LyricsEditorDialog(QDialog):
         line_actions.addWidget(self.clear_romanizations_button)
         lines_layout.addLayout(line_actions)
 
-        self.lines_table = QTableWidget(0, 6, self._lines_group)
+        self.lines_table = RowTable(0, 6, self._lines_group)
         self.lines_table.setObjectName("borderedTable")
         self.lines_table.setShowGrid(False)
         self.lines_table.setSelectionBehavior(
@@ -531,7 +535,7 @@ class LyricsEditorDialog(QDialog):
         self.lines_table.setColumnWidth(4, 150)
         self.lines_table.setColumnWidth(5, 130)
         self.lines_table.itemChanged.connect(self._on_line_item_changed)
-        self.lines_table.itemSelectionChanged.connect(self._on_line_selection_changed)
+        self.lines_table.current_row_changed.connect(self._on_line_selection_changed)
         self._line_highlight = _PlaybackDelegate(self.lines_table, self._theme_mode)
         self.lines_table.setItemDelegate(self._line_highlight)
         lines_layout.addWidget(self.lines_table)
@@ -732,6 +736,10 @@ class LyricsEditorDialog(QDialog):
         self.jump_line_button.setToolTip(jump_line_label)
         self.follow_checkbox.setText(self._t("editor.follow_playback"))
         self.follow_checkbox.setToolTip(self._t("editor.follow_playback.tooltip"))
+        self.select_playing_checkbox.setText(self._t("editor.select_playing"))
+        self.select_playing_checkbox.setToolTip(
+            self._t("editor.select_playing.tooltip")
+        )
         self.clear_translations_button.setText(
             self._t("editor.clear_translations")
         )
@@ -1194,20 +1202,23 @@ class LyricsEditorDialog(QDialog):
         self._populating_lines = False
 
         if 0 <= select_row < len(self._document.lines):
-            self.lines_table.selectRow(select_row)
-            # While Ctrl or Shift is held, as after a shortcut, selectRow() keeps
-            # other rows selected, and the next Ctrl+D would delete them as well.
-            self.lines_table.selectionModel().select(
-                self.lines_table.currentIndex(),
-                QItemSelectionModel.SelectionFlag.ClearAndSelect
-                | QItemSelectionModel.SelectionFlag.Rows,
-            )
+            self._select_only_line(select_row)
             self._populate_words_table(select_row)
         else:
             self._populate_words_table(-1)
         self._update_word_sync_marks()
-        self._update_playback_highlight(scroll=False)
+        self._update_playback_highlight(follow=False)
         self._update_visual_button_states()
+
+    def _select_only_line(self, row: int) -> None:
+        self.lines_table.selectRow(row)
+        # While Ctrl or Shift is held, as after a shortcut, selectRow() keeps
+        # other rows selected, and the next Ctrl+D would delete them as well.
+        self.lines_table.selectionModel().select(
+            self.lines_table.currentIndex(),
+            QItemSelectionModel.SelectionFlag.ClearAndSelect
+            | QItemSelectionModel.SelectionFlag.Rows,
+        )
 
     def _populate_words_table(self, line_row: int) -> None:
         self._populating_words = True
@@ -1233,7 +1244,7 @@ class LyricsEditorDialog(QDialog):
             return
         self._populate_words_table(self.lines_table.currentRow())
         self.words_table.horizontalScrollBar().setValue(0)
-        self._update_playback_highlight(scroll=False)
+        self._update_playback_highlight(follow=False)
         self._update_visual_button_states()
 
     def _on_line_item_changed(self, item: QTableWidgetItem) -> None:
@@ -1709,31 +1720,38 @@ class LyricsEditorDialog(QDialog):
                 best, best_start = idx, start
         return best
 
-    def _update_playback_highlight(self, *, scroll: bool = True) -> None:
-        """Mark the line and word at the playback position without selecting them.
+    def _update_playback_highlight(self, *, follow: bool = True) -> None:
+        """Mark the line and word at the playback position.
 
-        The selection is left alone because it is the target of editing actions
-        such as stamping the current time.
+        The selection is the target of editing actions such as stamping the
+        current time, so it only moves along when the user has asked for that.
+        With follow=False, as after an edit, nothing is scrolled or selected.
         """
         lines = self._document.lines
         line_row = self._index_at_position(
             [line.start_ms for line in lines], self._position_ms
         )
+        line_changed = self._line_highlight.set_section(line_row)
+        selected = follow and line_changed and self._select_playing_line()
+
+        # The words table shows the selected line, so look at it after selecting.
         word_index = -1
         if line_row >= 0 and line_row == self.lines_table.currentRow():
             word_index = self._index_at_position(
                 [word.start_ms for word in lines[line_row].words], self._position_ms
             )
 
-        line_changed = self._line_highlight.set_section(line_row)
         word_changed = self._word_highlight.set_section(word_index)
-        if scroll and line_changed:
+        if follow and line_changed:
             self._follow_section(
                 self.lines_table,
                 line_row,
                 QAbstractItemView.ScrollHint.PositionAtCenter,
             )
-        if scroll and word_changed:
+        if selected:
+            # The words were just replaced; without a layout they cannot be scrolled.
+            self.words_table.doItemsLayout()
+        if follow and (word_changed or selected):
             self._follow_section(
                 self.words_table,
                 word_index,
@@ -1748,13 +1766,37 @@ class LyricsEditorDialog(QDialog):
         if item is None or not self.follow_checkbox.isChecked():
             return
         # Do not scroll a cell away while the user is typing in it.
-        focused = QApplication.focusWidget()
-        if focused is not None and table.viewport().isAncestorOf(focused):
+        if self._is_typing_in(table):
             return
         horizontal = table.horizontalScrollBar().value()
         table.scrollToItem(item, hint)
         if not by_column:
             table.horizontalScrollBar().setValue(horizontal)
+
+    @staticmethod
+    def _is_typing_in(table: QTableWidget) -> bool:
+        focused = QApplication.focusWidget()
+        return focused is not None and table.viewport().isAncestorOf(focused)
+
+    def _select_playing_line(self) -> bool:
+        """Select the highlighted line if the user wants that; return True if done."""
+        table = self.lines_table
+        row = self._line_highlight.section
+        if row < 0 or not self.select_playing_checkbox.isChecked():
+            return False
+        # Selecting another line would end the input in either table.
+        if self._is_typing_in(table) or self._is_typing_in(self.words_table):
+            return False
+        column = max(0, table.currentColumn())
+        # Scrolling has its own option, so do not let Qt scroll to the selection.
+        table.setAutoScroll(False)
+        self._select_only_line(row)
+        table.selectionModel().setCurrentIndex(
+            table.model().index(row, column),
+            QItemSelectionModel.SelectionFlag.NoUpdate,
+        )
+        table.setAutoScroll(True)
+        return True
 
     def _on_follow_toggled(self, enabled: bool) -> None:
         if enabled:
@@ -1763,6 +1805,10 @@ class LyricsEditorDialog(QDialog):
                 self._line_highlight.section,
                 QAbstractItemView.ScrollHint.PositionAtCenter,
             )
+
+    def _on_select_playing_toggled(self, enabled: bool) -> None:
+        if enabled:
+            self._select_playing_line()
 
     def _update_transport_ui(self) -> None:
         icon_color = get_theme_palette(self._theme_mode).player_icon
